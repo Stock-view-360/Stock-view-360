@@ -34,6 +34,7 @@ import {
 import { useLanguage } from '../context/LanguageContext.tsx';
 import { useTrading } from '../context/TradingContext.tsx';
 import { useAdMobOptional } from '../context/AdMobContext.tsx';
+import { apiUrl } from '../lib/apiBase.ts';
 import type {
   ChartFeedResponse,
   ChartPoint,
@@ -459,7 +460,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       setError(null);
       try {
         const res = await fetch(
-          `/api/chart/${marketId}/${encodeURIComponent(symbol)}?range=${timeframe}&currency=${currency}`
+          apiUrl(`/api/chart/${marketId}/${encodeURIComponent(symbol)}?range=${timeframe}&currency=${currency}`)
         );
         const text = await res.text();
         let data: (ChartFeedResponse & { error?: unknown }) | null = null;

@@ -29,6 +29,7 @@ import { useLanguage } from '../context/LanguageContext.tsx';
 import { useTrading } from '../context/TradingContext.tsx';
 import { useAdMobOptional } from '../context/AdMobContext.tsx';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
+import { apiUrl } from '../lib/apiBase.ts';
 import { formatInr } from '../utils/formatters.ts';
 import type { AuthViewMode } from './AuthModal.tsx';
 
@@ -138,7 +139,7 @@ export const ProfileSettingsScreen: React.FC<ProfileSettingsScreenProps> = ({ on
     setHealthLoading(true);
     setHealthError(null);
     try {
-      const r = await fetch('/api/health');
+      const r = await fetch(apiUrl('/api/health'));
       if (!r.ok) {
         throw new Error(`API health check failed (${r.status})`);
       }

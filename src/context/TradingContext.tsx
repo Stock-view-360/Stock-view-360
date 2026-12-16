@@ -33,6 +33,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import { apiUrl, wsMarketUrl } from '../lib/apiBase.ts';
 import { useLanguage } from './LanguageContext.tsx';
 import { isSupportedLanguage, type LanguageCode } from '../i18n/languages.ts';
 import { mapFirebaseAuthErrorKey } from '../utils/authErrors.ts';
@@ -583,7 +584,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setLoadingMarkets((prev) => ({ ...prev, [marketId]: true }));
     setMarketErrors((prev) => ({ ...prev, [marketId]: null }));
     try {
-      const res = await fetch(`/api/markets/${marketId}`);
+      const res = await fetch(apiUrl(`/api/markets/${marketId}`));
       const data = await safeReadJson<MarketFeedResponse & { error?: string; details?: string }>(res);
       if (!res.ok) {
         throw new Error(data?.error || data?.details || `Market feed error (${res.status})`);
@@ -606,7 +607,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     setLoadingMarkets((prev) => ({ ...prev, overview: true }));
     setMarketErrors((prev) => ({ ...prev, overview: null }));
     try {
-      const res = await fetch('/api/markets/overview');
+      const res = await fetch(apiUrl('/api/markets/overview'));
       const data = await safeReadJson<MarketOverviewSummary & { error?: string; details?: string }>(res);
       if (!res.ok) {
         throw new Error(data?.error || data?.details || `Overview error (${res.status})`);
@@ -643,8 +644,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
     const connectWs = () => {
       if (closedByUnmount) return;
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${protocol}//${window.location.host}/ws/market`;
+      const wsUrl = wsMarketUrl();
       try {
         ws = new WebSocket(wsUrl);
         ws.onopen = () => {
@@ -1565,7 +1565,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
 
       try {
-        const response = await fetch('/api/demo/orders/execute', {
+        const response = await fetch(apiUrl('/api/demo/orders/execute'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1686,7 +1686,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const exitPriceInr = live && !live.quotePending && live.priceInr > 0 ? live.priceInr : pos.avgBuyPriceInr;
 
       try {
-        const response = await fetch('/api/demo/positions/close', {
+        const response = await fetch(apiUrl('/api/demo/positions/close'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1783,7 +1783,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const currInr = live && !live.quotePending && live.priceInr > 0 ? live.priceInr : pos.avgBuyPriceInr;
 
       try {
-        const response = await fetch('/api/demo/positions/sl-tp', {
+        const response = await fetch(apiUrl('/api/demo/positions/sl-tp'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1871,7 +1871,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
 
       try {
-        const response = await fetch('/api/demo/orders/cancel', {
+        const response = await fetch(apiUrl('/api/demo/orders/cancel'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -1946,7 +1946,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
 
       try {
-        const res = await fetch('/api/demo/positions/evaluate', {
+        const res = await fetch(apiUrl('/api/demo/positions/evaluate'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

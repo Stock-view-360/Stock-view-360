@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useTrading } from '../context/TradingContext.tsx';
 import { useLanguage } from '../context/LanguageContext.tsx';
+import { apiUrl } from '../lib/apiBase.ts';
 import type { MarketAsset, MarketFeedResponse, MarketId, SortOption } from '../types/market.ts';
 import type { ChartPrefillPayload } from '../types/chartTools.ts';
 import {
@@ -106,7 +107,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
         if (debouncedSearch) {
           params.set('search', debouncedSearch);
         }
-        const res = await fetch(`/api/markets/${marketId}?${params.toString()}`);
+        const res = await fetch(apiUrl(`/api/markets/${marketId}?${params.toString()}`));
         const rawText = await res.text();
         let data: (MarketFeedResponse & { error?: string; details?: string }) | null = null;
         if (rawText) {
@@ -257,7 +258,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
     (async () => {
       try {
         const res = await fetch(
-          `/api/asset/${featuredMarketAsset.market}/${encodeURIComponent(featuredMarketAsset.symbol)}`
+          apiUrl(`/api/asset/${featuredMarketAsset.market}/${encodeURIComponent(featuredMarketAsset.symbol)}`)
         );
         if (!res.ok || cancelled) return;
         const data = (await res.json()) as { asset?: MarketAsset | null };

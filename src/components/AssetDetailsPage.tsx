@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext.tsx';
 import { useTrading } from '../context/TradingContext.tsx';
+import { apiUrl } from '../lib/apiBase.ts';
 import type { MarketAsset } from '../types/market.ts';
 import type { ChartPrefillPayload } from '../types/chartTools.ts';
 import {
@@ -72,7 +73,7 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
     setQuoteError(null);
     try {
       const res = await fetch(
-        `/api/asset/${initialAsset.market}/${encodeURIComponent(initialAsset.symbol)}`
+        apiUrl(`/api/asset/${initialAsset.market}/${encodeURIComponent(initialAsset.symbol)}`)
       );
       const rawText = await res.text();
       let data: { asset?: MarketAsset | null; apiError?: string; error?: string } | null = null;
