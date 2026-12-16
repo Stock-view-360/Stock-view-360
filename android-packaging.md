@@ -2,18 +2,18 @@
 
 The native Capacitor Android Gradle project (`android/`), launcher icons, AdMob integration (`@capacitor-community/admob`), release signing support, and GitHub Actions CI workflow (`.github/workflows/android-apk-aab.yml`) are all pre-configured.
 
-## 1. Non-Destructive Sync to GitHub (`StockView360`)
-To sync this project to your existing GitHub repository **without deleting or overwriting existing work**:
+## 1. Non-Destructive Sync to GitHub (`Stock-view-360/Stock-view-360`)
+To sync this project to your GitHub repository **without deleting or overwriting existing work**:
 
 ```bash
-# 1. Replace <YOUR_GITHUB_USERNAME> with your GitHub username
-git remote add origin https://github.com/<YOUR_GITHUB_USERNAME>/StockView360.git 2>/dev/null || git remote set-url origin https://github.com/<YOUR_GITHUB_USERNAME>/StockView360.git
+# 1. Ensure origin points to Stock-view-360/Stock-view-360
+git remote set-url origin https://github.com/Stock-view-360/Stock-view-360.git 2>/dev/null || git remote add origin https://github.com/Stock-view-360/Stock-view-360.git
 
 # 2. Fetch existing GitHub commits and merge cleanly (never use --force)
 git fetch origin
-git merge origin/main --allow-unrelated-histories -m "Merge existing StockView360 work"
+git merge origin/main --allow-unrelated-histories -m "Merge existing Stock-view-360 work"
 
-# 3. Push safely to main (or push to a feature branch first if preferred)
+# 3. Push safely to main
 git push -u origin main
 ```
 

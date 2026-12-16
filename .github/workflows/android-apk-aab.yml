@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout StockView360
+      - name: Checkout Stock-view-360
         uses: actions/checkout@v4
 
       - name: Setup Node.js 22
@@ -40,22 +40,25 @@ jobs:
 
       - name: Build Web Bundle & Sync Capacitor Android
         env:
-          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || '' }}
-          VITE_ADMOB_APP_ID: ${{ secrets.VITE_ADMOB_APP_ID || '' }}
-          VITE_ADMOB_BANNER_AD_UNIT_ID: ${{ secrets.VITE_ADMOB_BANNER_AD_UNIT_ID || '' }}
-          VITE_ADMOB_INTERSTITIAL_AD_UNIT_ID: ${{ secrets.VITE_ADMOB_INTERSTITIAL_AD_UNIT_ID || '' }}
-          VITE_ADMOB_REWARDED_AD_UNIT_ID: ${{ secrets.VITE_ADMOB_REWARDED_AD_UNIT_ID || '' }}
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_ADMOB_APP_ID: ${{ secrets.VITE_ADMOB_APP_ID }}
+          VITE_ADMOB_BANNER_AD_UNIT_ID: ${{ secrets.VITE_ADMOB_BANNER_AD_UNIT_ID }}
+          VITE_ADMOB_INTERSTITIAL_AD_UNIT_ID: ${{ secrets.VITE_ADMOB_INTERSTITIAL_AD_UNIT_ID }}
+          VITE_ADMOB_REWARDED_AD_UNIT_ID: ${{ secrets.VITE_ADMOB_REWARDED_AD_UNIT_ID }}
         run: |
           npm run build
           npx cap sync android
 
       - name: Decode Release Keystore (if configured)
-        if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release-keystore.jks
-          echo "ANDROID_KEYSTORE_PATH=release-keystore.jks" >> $GITHUB_ENV
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release-keystore.jks
+            echo "ANDROID_KEYSTORE_PATH=release-keystore.jks" >> "$GITHUB_ENV"
+          else
+            echo "No ANDROID_KEYSTORE_BASE64 secret set; building debug + unsigned release APK/AAB."
+          fi
 
       - name: Build Android Debug APK & Release AAB
         env:
@@ -73,15 +76,18 @@ jobs:
         with:
           name: StockView360-debug-apk
           path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: warn
 
       - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: StockView360-release-apk
           path: android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
 
       - name: Upload Release AAB (Google Play Store)
         uses: actions/upload-artifact@v4
         with:
           name: StockView360-release-aab
           path: android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: warn
