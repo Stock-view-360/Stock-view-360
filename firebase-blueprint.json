@@ -1,0 +1,473 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private virtual demo trading account and preferences for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "virtualBalanceInr": {
+          "type": "number",
+          "description": "Available virtual cash balance in INR (initializes to 1000000)."
+        },
+        "realizedPnlInr": {
+          "type": "number",
+          "description": "Cumulative realized virtual profit and loss in INR."
+        },
+        "currencyPreference": {
+          "type": "string",
+          "enum": ["INR", "USD"]
+        },
+        "languagePreference": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "virtualBalanceInr",
+        "realizedPnlInr",
+        "currencyPreference",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DemoPosition": {
+      "title": "DemoPosition",
+      "description": "Open virtual Long or Short holding in Indian Stocks, US Stocks, Forex, Bitcoin, or Crypto with SL/TP and used margin tracking.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assetId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "market": {
+          "type": "string",
+          "enum": ["india", "us", "forex", "bitcoin", "crypto"]
+        },
+        "exchange": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "nativeCurrency": {
+          "type": "string",
+          "enum": ["INR", "USD", "FX"]
+        },
+        "positionSide": {
+          "type": "string",
+          "enum": ["LONG", "SHORT"]
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "entryPriceInr": {
+          "type": "number"
+        },
+        "entryPriceNative": {
+          "type": "number"
+        },
+        "avgBuyPriceInr": {
+          "type": "number"
+        },
+        "avgBuyPriceNative": {
+          "type": "number"
+        },
+        "investedInr": {
+          "type": "number"
+        },
+        "usedMarginInr": {
+          "type": "number"
+        },
+        "stopLossNative": {
+          "type": "number"
+        },
+        "stopLossInr": {
+          "type": "number"
+        },
+        "takeProfitNative": {
+          "type": "number"
+        },
+        "takeProfitInr": {
+          "type": "number"
+        },
+        "openedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "assetId",
+        "symbol",
+        "name",
+        "market",
+        "exchange",
+        "nativeCurrency",
+        "quantity",
+        "avgBuyPriceInr",
+        "avgBuyPriceNative",
+        "investedInr",
+        "updatedAt"
+      ]
+    },
+    "ClosedPosition": {
+      "title": "ClosedPosition",
+      "description": "Closed or partially closed virtual demo position archived with entry, average, exit prices and realized P&L.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assetId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "market": {
+          "type": "string",
+          "enum": ["india", "us", "forex", "bitcoin", "crypto"]
+        },
+        "exchange": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "nativeCurrency": {
+          "type": "string",
+          "enum": ["INR", "USD", "FX"]
+        },
+        "positionSide": {
+          "type": "string",
+          "enum": ["LONG", "SHORT"]
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "entryPriceNative": {
+          "type": "number"
+        },
+        "entryPriceInr": {
+          "type": "number"
+        },
+        "avgEntryPriceNative": {
+          "type": "number"
+        },
+        "avgEntryPriceInr": {
+          "type": "number"
+        },
+        "exitPriceNative": {
+          "type": "number"
+        },
+        "exitPriceInr": {
+          "type": "number"
+        },
+        "usedMarginInr": {
+          "type": "number"
+        },
+        "realizedPnlInr": {
+          "type": "number"
+        },
+        "realizedPnlPercent": {
+          "type": "number"
+        },
+        "closeReason": {
+          "type": "string",
+          "enum": ["MANUAL", "PARTIAL_CLOSE", "STOP_LOSS", "TAKE_PROFIT", "REVERSE"]
+        },
+        "openedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "closedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "assetId",
+        "symbol",
+        "name",
+        "market",
+        "exchange",
+        "nativeCurrency",
+        "positionSide",
+        "quantity",
+        "entryPriceNative",
+        "entryPriceInr",
+        "avgEntryPriceNative",
+        "avgEntryPriceInr",
+        "exitPriceNative",
+        "exitPriceInr",
+        "usedMarginInr",
+        "realizedPnlInr",
+        "realizedPnlPercent",
+        "closeReason",
+        "openedAt",
+        "closedAt"
+      ]
+    },
+    "DemoTrade": {
+      "title": "DemoTrade",
+      "description": "Virtual demo order and trade execution record supporting Market/Limit orders, SL/TP, and Pending/Executed/Cancelled/Rejected states.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assetId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "market": {
+          "type": "string",
+          "enum": ["india", "us", "forex", "bitcoin", "crypto"]
+        },
+        "exchange": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "side": {
+          "type": "string",
+          "enum": ["BUY", "SELL"]
+        },
+        "orderType": {
+          "type": "string",
+          "enum": ["MARKET", "LIMIT"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDING", "EXECUTED", "CANCELLED", "REJECTED"]
+        },
+        "positionSide": {
+          "type": "string",
+          "enum": ["LONG", "SHORT"]
+        },
+        "tradeAction": {
+          "type": "string",
+          "enum": [
+            "OPEN_LONG",
+            "ADD_LONG",
+            "OPEN_SHORT",
+            "ADD_SHORT",
+            "CLOSE_LONG",
+            "CLOSE_SHORT",
+            "PARTIAL_CLOSE",
+            "STOP_LOSS_CLOSE",
+            "TAKE_PROFIT_CLOSE",
+            "LIMIT_ORDER"
+          ]
+        },
+        "quantity": {
+          "type": "number"
+        },
+        "priceNative": {
+          "type": "number"
+        },
+        "priceInr": {
+          "type": "number"
+        },
+        "limitPriceNative": {
+          "type": "number"
+        },
+        "limitPriceInr": {
+          "type": "number"
+        },
+        "stopLossNative": {
+          "type": "number"
+        },
+        "stopLossInr": {
+          "type": "number"
+        },
+        "takeProfitNative": {
+          "type": "number"
+        },
+        "takeProfitInr": {
+          "type": "number"
+        },
+        "totalInr": {
+          "type": "number"
+        },
+        "reservedInr": {
+          "type": "number"
+        },
+        "realizedPnlInr": {
+          "type": "number"
+        },
+        "dataSource": {
+          "type": "string",
+          "enum": ["live", "demo"]
+        },
+        "rejectionReason": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "executedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "cancelledAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "assetId",
+        "symbol",
+        "name",
+        "market",
+        "exchange",
+        "side",
+        "quantity",
+        "priceNative",
+        "priceInr",
+        "totalInr",
+        "realizedPnlInr",
+        "dataSource",
+        "executedAt"
+      ]
+    },
+    "WatchlistItem": {
+      "title": "WatchlistItem",
+      "description": "Saved favourite asset in user watchlist.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "assetId": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "symbol": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "market": {
+          "type": "string",
+          "enum": ["india", "us", "forex", "bitcoin", "crypto"]
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "assetId",
+        "symbol",
+        "name",
+        "market",
+        "addedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserAccount"
+      },
+      "description": "Private virtual demo wallet, user profile, and preferences."
+    },
+    "/users/{userId}/positions/{positionId}": {
+      "schema": {
+        "$ref": "#/entities/DemoPosition"
+      },
+      "description": "Open virtual Long and Short demo trading positions owned by the user."
+    },
+    "/users/{userId}/closedPositions/{closedId}": {
+      "schema": {
+        "$ref": "#/entities/ClosedPosition"
+      },
+      "description": "Archived closed and partially closed virtual demo positions owned by the user."
+    },
+    "/users/{userId}/trades/{tradeId}": {
+      "schema": {
+        "$ref": "#/entities/DemoTrade"
+      },
+      "description": "Virtual demo trade execution history owned by the user."
+    },
+    "/users/{userId}/watchlist/{itemId}": {
+      "schema": {
+        "$ref": "#/entities/WatchlistItem"
+      },
+      "description": "User favourite stocks, currency pairs, and cryptocurrencies."
+    }
+  }
+}

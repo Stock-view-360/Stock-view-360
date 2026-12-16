@@ -1,0 +1,259 @@
+import React, { useMemo, useState } from 'react';
+import { ArrowDownRight, ArrowUpRight, Plus, Search, Star, Trash2 } from 'lucide-react';
+import { useTrading } from '../context/TradingContext.tsx';
+import { useLanguage } from '../context/LanguageContext.tsx';
+import type { MarketAsset, MarketId } from '../types/market.ts';
+import {
+  formatNativeAssetPrice,
+  formatSignedPercent,
+  translateMarketName,
+} from '../utils/formatters.ts';
+import type { AppScreen } from './HomeDashboard.tsx';
+
+interface WatchlistScreenProps {
+  onNavigate: (screen: AppScreen) => void;
+  onSelectAsset: (asset: MarketAsset) => void;
+}
+
+export const WatchlistScreen: React.FC<WatchlistScreenProps> = ({
+  onSelectAsset,
+}) => {
+  const { watchlist, allAssetsMap, toggleWatchlist, isInWatchlist } = useTrading();
+  const { t } = useLanguage();
+  const [filterMarket, setFilterMarket] = useState<'all' | MarketId>('all');
+  const [showAddPanel, setShowAddPanel] = useState(false);
+  const [addSearch, setAddSearch] = useState('');
+
+  const filteredWatchlist = useMemo(() => {
+    if (filterMarket === 'all') return watchlist;
+    return watchlist.filter((w) => w.market === filterMarket);
+  }, [watchlist, filterMarket]);
+
+  const availableToAdd = useMemo(() => {
+    const q = addSearch.trim().toLowerCase();
+    return Array.from(allAssetsMap.values()).filter((asset) => {
+      if (!q) return true;
+      return (
+        asset.symbol.toLowerCase().includes(q) ||
+        asset.name.toLowerCase().includes(q) ||
+        asset.market.toLowerCase().includes(q)
+      );
+    });
+  }, [allAssetsMap, addSearch]);
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">{t('watchlistTitle')}</h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">{t('watchlistSub')}</p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowAddPanel((v) => !v)}
+          className="min-h-[44px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0"
+        >
+          <Plus className="w-4 h-4" />
+          {showAddPanel ? t('doneAdding') : t('addInstruments')}
+        </button>
+      </div>
+
+      {/* Inline Add Instruments Panel */}
+      {showAddPanel && (
+        <div className="rounded-2xl border border-blue-200 bg-blue-50/50 p-4 space-y-3">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2" />
+            <input
+              type="search"
+              value={addSearch}
+              onChange={(e) => setAddSearch(e.target.value)}
+              placeholder={t('searchToPin')}
+              className="w-full h-11 ps-10 pe-4 rounded-xl border border-slate-200 bg-white text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+          </div>
+
+          <div className="max-h-64 overflow-y-auto divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white">
+            {availableToAdd.slice(0, 20).map((asset) => {
+              const saved = isInWatchlist(asset.assetId);
+              return (
+                <div key={asset.assetId} className="px-4 py-2.5 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-bold text-slate-900">
+                      <span dir="ltr">{asset.symbol}</span>{' '}
+                      <span className="text-xs font-normal text-slate-500">
+                        · {translateMarketName(t, asset.market)} ({asset.exchange})
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-500">{asset.name}</div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void toggleWatchlist(asset)}
+                    className={`min-h-[38px] px-3 rounded-lg text-xs font-bold border transition-colors whitespace-nowrap ${
+                      saved
+                        ? 'border-amber-300 bg-amber-50 text-amber-700'
+                        : 'border-slate-200 bg-white text-blue-700 hover:bg-blue-50'
+                    }`}
+                  >
+                    {saved ? t('savedStar') : t('addBtn')}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Filter Tabs */}
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+        {(['all', 'india', 'us', 'forex', 'bitcoin', 'crypto'] as const).map((m) => (
+          <button
+            key={m}
+            type="button"
+            onClick={() => setFilterMarket(m)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+              filterMarket === m
+                ? 'bg-blue-600 text-white'
+                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+            }`}
+          >
+            {m === 'all' ? `${t('allMarkets')} (${watchlist.length})` : translateMarketName(t, m)}
+          </button>
+        ))}
+      </div>
+
+      {/* Watchlist Items */}
+      {filteredWatchlist.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center space-y-3">
+          <Star className="w-8 h-8 text-slate-300 mx-auto" />
+          <h2 className="text-base font-bold text-slate-900">{t('noSavedWatchlist')}</h2>
+          <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
+            {t('noSavedWatchlistSub')}
+          </p>
+        </div>
+      ) : (
+        <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 overflow-hidden">
+          {filteredWatchlist.map((item) => {
+            const live = allAssetsMap.get(item.assetId);
+            const isSimulatedIndex = item.assetId.startsWith('india_INDEX_');
+            const fallbackAsset: MarketAsset = live || {
+              assetId: item.assetId,
+              symbol: item.symbol,
+              name: item.name,
+              market: item.market,
+              exchange: item.market === 'india' ? 'NSE' : item.market === 'us' ? 'NASDAQ' : 'Spot',
+              sectorOrCategory: isSimulatedIndex ? 'Simulated Index' : 'Watchlist',
+              nativeCurrency: item.market === 'india' ? 'INR' : item.market === 'forex' ? 'FX' : 'USD',
+              priceNative: 0,
+              priceInr: 0,
+              changeValue: 0,
+              changePercent: 0,
+              dayHigh: 0,
+              dayLow: 0,
+              prevClose: 0,
+              volumeLabel: '',
+              marketCapLabel: '',
+              lotOrUnitLabel: isSimulatedIndex ? 'Index Units (Simulated)' : 'Units',
+              quotePending: true,
+              dataSource: 'live',
+              isSimulatedIndex,
+            };
+            const isUp = (live?.changePercent ?? 0) >= 0;
+
+            return (
+              <div
+                key={item.assetId}
+                className="p-4 hover:bg-slate-50 transition-colors flex flex-wrap items-center justify-between gap-3"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectAsset(fallbackAsset)}
+                  className="flex-1 min-w-[180px] text-start"
+                >
+                  <div className="flex items-center gap-2">
+                    <span className="text-base font-bold text-slate-900" dir="ltr">
+                      {item.symbol}
+                    </span>
+                    <span className="text-xs text-slate-500">
+                      · {translateMarketName(t, item.market)}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-500 mt-0.5">{item.name}</div>
+                </button>
+
+                <div className="flex items-center gap-3">
+                  {live && !live.quotePending && live.priceNative > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectAsset(live)}
+                      className="text-end font-mono tabular-nums"
+                      dir="ltr"
+                    >
+                      <div className="text-sm sm:text-base font-bold text-slate-900">
+                        {formatNativeAssetPrice(live)}
+                      </div>
+                      <div
+                        className={`inline-flex items-center justify-end gap-0.5 text-xs font-semibold ${
+                          isUp ? 'text-emerald-600' : 'text-red-600'
+                        }`}
+                      >
+                        {isUp ? (
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        ) : (
+                          <ArrowDownRight className="w-3.5 h-3.5" />
+                        )}
+                        {formatSignedPercent(live.changePercent)}
+                      </div>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onSelectAsset(fallbackAsset)}
+                      className="text-xs font-semibold text-blue-700 hover:underline"
+                    >
+                      {t('openQuote')}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (live) void toggleWatchlist(live);
+                      else {
+                        void toggleWatchlist({
+                          assetId: item.assetId,
+                          symbol: item.symbol,
+                          name: item.name,
+                          market: item.market,
+                          exchange: '',
+                          sectorOrCategory: '',
+                          nativeCurrency: 'INR',
+                          priceNative: 1,
+                          priceInr: 1,
+                          changeValue: 0,
+                          changePercent: 0,
+                          dayHigh: 1,
+                          dayLow: 1,
+                          prevClose: 1,
+                          volumeLabel: '',
+                          marketCapLabel: '',
+                          lotOrUnitLabel: '',
+                          dataSource: 'demo',
+                        });
+                      }
+                    }}
+                    aria-label={t('inWatchlist')}
+                    className="min-w-[44px] min-h-[44px] rounded-xl border border-slate-200 bg-white text-slate-500 hover:text-red-600 hover:border-red-200 flex items-center justify-center transition-colors"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+};

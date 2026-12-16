@@ -1,0 +1,8 @@
+{
+  "name": "Stock View 360",
+  "description": "All-in-one virtual demo trading and market information app for Indian Stocks, US Stocks, Forex, Bitcoin, and Cryptocurrency.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,562 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowDownRight,
+  ArrowLeft,
+  ArrowUpRight,
+  Clock,
+  Info,
+  RefreshCw,
+  ShieldAlert,
+  Star,
+} from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext.tsx';
+import { useTrading } from '../context/TradingContext.tsx';
+import type { MarketAsset } from '../types/market.ts';
+import type { ChartPrefillPayload } from '../types/chartTools.ts';
+import {
+  formatInr,
+  formatNativeAssetPrice,
+  formatQuoteTimestamp,
+  formatSignedInr,
+  formatSignedPercent,
+  formatUsd,
+  sanitizeFirestoreId,
+  translateMarketName,
+  translateQuoteStatus,
+} from '../utils/formatters.ts';
+import { InteractiveChart } from './InteractiveChart.tsx';
+import { DemoTradeModal } from './DemoTradeModal.tsx';
+import { ClosePositionModal } from './ClosePositionModal.tsx';
+import { EditSlTpModal } from './EditSlTpModal.tsx';
+
+interface AssetDetailsPageProps {
+  initialAsset: MarketAsset;
+  onBack: () => void;
+}
+
+export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
+  initialAsset,
+  onBack,
+}) => {
+  const { t } = useLanguage();
+  const {
+    isInWatchlist,
+    toggleWatchlist,
+    positions,
+    positionMetrics,
+    registerAssets,
+    allAssetsMap,
+    feeds,
+    wsConnected,
+    getReservedSellQuantity,
+    getAvailableSellQuantity,
+  } = useTrading();
+  const [fetchedAsset, setFetchedAsset] = useState<MarketAsset>(initialAsset);
+  const [loadingQuote, setLoadingQuote] = useState<boolean>(Boolean(initialAsset.quotePending));
+  const [quoteError, setQuoteError] = useState<string | null>(null);
+  const [tradeSide, setTradeSide] = useState<'BUY' | 'SELL' | null>(null);
+  const [tradePrefill, setTradePrefill] = useState<ChartPrefillPayload | undefined>(undefined);
+  const [showCloseModal, setShowCloseModal] = useState(false);
+  const [showSlTpModal, setShowSlTpModal] = useState(false);
+  const [chartCurrency, setChartCurrency] = useState<'INR' | 'USD' | 'FX'>(
+    initialAsset.nativeCurrency === 'INR'
+      ? 'INR'
+      : initialAsset.nativeCurrency === 'FX'
+        ? 'FX'
+        : 'USD'
+  );
+
+  const loadAssetDetails = useCallback(async () => {
+    setLoadingQuote(true);
+    setQuoteError(null);
+    try {
+      const res = await fetch(
+        `/api/asset/${initialAsset.market}/${encodeURIComponent(initialAsset.symbol)}`
+      );
+      const rawText = await res.text();
+      let data: { asset?: MarketAsset | null; apiError?: string; error?: string } | null = null;
+      if (rawText) {
+        try {
+          data = JSON.parse(rawText) as { asset?: MarketAsset | null; apiError?: string; error?: string };
+        } catch {
+          data = null;
+        }
+      }
+      if (!res.ok) {
+        throw new Error(data?.error || data?.apiError || `Unable to fetch quote (${res.status})`);
+      }
+      if (!data || typeof data !== 'object') {
+        throw new Error(t('quoteUnavailable'));
+      }
+      if (data.asset && typeof data.asset === 'object') {
+        setFetchedAsset(data.asset);
+        registerAssets([data.asset]);
+      } else {
+        setQuoteError(data.apiError || t('quoteUnavailable'));
+      }
+      if (data.apiError) {
+        setQuoteError(data.apiError);
+      }
+    } catch (err) {
+      setQuoteError(err instanceof Error ? err.message : t('quoteUnavailable'));
+    } finally {
+      setLoadingQuote(false);
+    }
+  }, [initialAsset.market, initialAsset.symbol, registerAssets, t]);
+
+  useEffect(() => {
+    setFetchedAsset(initialAsset);
+    setChartCurrency(
+      initialAsset.nativeCurrency === 'INR'
+        ? 'INR'
+        : initialAsset.nativeCurrency === 'FX'
+          ? 'FX'
+          : 'USD'
+    );
+    void loadAssetDetails();
+  }, [initialAsset, loadAssetDetails]);
+
+  const safeId = sanitizeFirestoreId(fetchedAsset.assetId);
+  const asset = useMemo(() => {
+    const live = allAssetsMap.get(safeId);
+    if (!live || live.quotePending) return fetchedAsset;
+    const liveTs = live.lastUpdated ? Date.parse(live.lastUpdated) : 0;
+    const fetchedTs = fetchedAsset.lastUpdated ? Date.parse(fetchedAsset.lastUpdated) : 0;
+    return liveTs >= fetchedTs ? live : fetchedAsset;
+  }, [allAssetsMap, safeId, fetchedAsset]);
+
+  const inWatchlist = isInWatchlist(safeId);
+  const openPos = positions.find((p) => p.assetId === safeId);
+  const reservedSellQty = getReservedSellQuantity(safeId);
+  const availableSellQty = getAvailableSellQuantity(safeId);
+  const isUp = (asset.changePercent ?? 0) >= 0;
+  const hasPrice = typeof asset.priceInr === 'number' && Number.isFinite(asset.priceInr) && asset.priceInr > 0 && !asset.quotePending;
+  const quoteBadge = translateQuoteStatus(t, asset.quoteStatus, asset.dataSource);
+  const marketStatus = feeds[asset.market]?.marketStatus;
+
+  const translateSessionStatus = (label?: string) => {
+    if (label === 'OPEN') return t('marketOpen');
+    if (label === 'CLOSED') return t('marketClosed');
+    if (label === '24/7 OPEN') return t('market247');
+    if (label === '24/5 OPEN') return t('market245');
+    return label || '';
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Top Navigation & Actions */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            aria-label={t('backToMarket')}
+            className="min-w-[44px] min-h-[44px] rounded-xl border border-slate-200 bg-white flex items-center justify-center text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
+          >
+            <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
+          </button>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">{asset.symbol}</h1>
+              <span className="text-xs font-semibold text-slate-500">· {asset.exchange}</span>
+              <span className={`text-xs font-bold ${quoteBadge.toneClass}`}>· {quoteBadge.label}</span>
+              {marketStatus && (
+                <span
+                  className={`text-xs font-bold ${
+                    marketStatus.isOpen ? 'text-emerald-700' : 'text-slate-600'
+                  }`}
+                >
+                  · {translateSessionStatus(marketStatus.statusLabel)}
+                </span>
+              )}
+            </div>
+            <p className="text-xs sm:text-sm text-slate-600 truncate">
+              {asset.name} · {translateMarketName(t, asset.market)} · {asset.sectorOrCategory}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void loadAssetDetails()}
+            disabled={loadingQuote}
+            className="min-h-[44px] px-3.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingQuote ? 'animate-spin' : ''}`} />
+            {t('refresh')}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void toggleWatchlist(asset)}
+            aria-label={inWatchlist ? t('inWatchlist') : t('addWatchlist')}
+            className={`min-h-[44px] px-3.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition-colors ${
+              inWatchlist
+                ? 'border-amber-300 bg-amber-50 text-amber-700'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <Star className={`w-4 h-4 ${inWatchlist ? 'fill-amber-500 text-amber-500' : ''}`} />
+            {inWatchlist ? t('inWatchlist') : t('addWatchlist')}
+          </button>
+        </div>
+      </div>
+
+      {/* API Notice or Error Banner */}
+      {quoteError && (
+        <div className="p-4 rounded-xl border border-red-200 bg-red-50 text-xs text-red-800 flex items-center justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
+            <span>{quoteError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadAssetDetails()}
+            className="px-3 py-1.5 rounded-lg bg-red-600 text-white font-bold whitespace-nowrap"
+          >
+            {t('retry')}
+          </button>
+        </div>
+      )}
+
+      {asset.isSimulatedIndex && (
+        <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50 text-xs text-blue-900 flex items-start gap-2">
+          <Info className="w-4 h-4 shrink-0 mt-0.5 text-blue-700" />
+          <span>
+            <strong>{t('simulatedIndexPos')}</strong> {t('simulatedIndexPosDesc', { symbol: asset.symbol })}
+          </span>
+        </div>
+      )}
+
+      {asset.dataSource === 'demo' && (
+        <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50 text-xs text-blue-900 flex items-center gap-2">
+          <Info className="w-4 h-4 shrink-0 text-blue-700" />
+          <span>
+            <strong>{t('statusDemo')}:</strong> {t('demoDataNotice', { symbol: asset.symbol })}
+          </span>
+        </div>
+      )}
+
+      {/* Main Price Hero + Demo Buy/Sell CTA Card */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 flex flex-wrap items-center justify-between gap-5">
+        <div>
+          <div className="text-xs font-medium text-slate-500 flex flex-wrap items-center gap-1.5">
+            <span className={`font-bold ${quoteBadge.toneClass}`}>{quoteBadge.label}</span>
+            <span aria-hidden="true">·</span>
+            <span>{asset.providerLabel || (asset.dataSource === 'live' ? 'Market API' : t('statusDemo'))}</span>
+            {wsConnected && (asset.market === 'bitcoin' || asset.market === 'crypto') && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-emerald-700 font-semibold">{t('wsLive')}</span>
+              </>
+            )}
+          </div>
+
+          {loadingQuote && !hasPrice ? (
+            <div className="h-10 w-44 rounded-lg bg-slate-100 animate-pulse mt-2" />
+          ) : hasPrice ? (
+            <>
+              <div className="text-3xl sm:text-4xl font-extrabold font-mono tabular-nums text-slate-900 mt-1" dir="ltr">
+                {asset.isSimulatedIndex
+                  ? (typeof asset.priceNative === 'number' && Number.isFinite(asset.priceNative) ? asset.priceNative : 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                  : formatNativeAssetPrice(asset)}
+              </div>
+              <div className="flex flex-wrap items-center gap-3 mt-1.5">
+                <span
+                  dir="ltr"
+                  className={`inline-flex items-center gap-1 text-sm font-bold font-mono tabular-nums ${
+                    isUp ? 'text-emerald-600' : 'text-red-600'
+                  }`}
+                >
+                  {isUp ? <ArrowUpRight className="w-4 h-4" /> : <ArrowDownRight className="w-4 h-4" />}
+                  {formatSignedPercent(asset.changePercent)}
+                </span>
+                {asset.nativeCurrency !== 'INR' && (
+                  <span className="text-xs font-mono tabular-nums text-slate-500" dir="ltr">
+                    INR: {formatInr(asset.priceInr)}
+                  </span>
+                )}
+                {(asset.market === 'bitcoin' || asset.market === 'crypto') && (
+                  <span className="text-xs font-mono tabular-nums text-slate-500" dir="ltr">
+                    USD: {formatUsd(asset.priceUsd || asset.priceNative)}
+                  </span>
+                )}
+                {asset.lastUpdated && (
+                  <span className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-slate-500">
+                    <Clock className="w-3.5 h-3.5" />
+                    {t('lastUpdated')} {formatQuoteTimestamp(asset.lastUpdated)}
+                  </span>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="text-sm font-semibold text-amber-700 mt-2">
+              {t('quoteUnavailable')}
+            </div>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {(asset.market === 'us' || asset.market === 'bitcoin' || asset.market === 'crypto') && (
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setChartCurrency('USD')}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors ${
+                  chartCurrency === 'USD' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                USD
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartCurrency('INR')}
+                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-colors ${
+                  chartCurrency === 'INR' ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'
+                }`}
+              >
+                INR
+              </button>
+            </div>
+          )}
+
+          <button
+            type="button"
+            disabled={!hasPrice}
+            onClick={() => setTradeSide('BUY')}
+            className="min-h-[48px] px-6 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold transition-colors disabled:opacity-40"
+          >
+            {t('demoBuy')}
+          </button>
+          <button
+            type="button"
+            disabled={!hasPrice}
+            onClick={() => setTradeSide('SELL')}
+            className="min-h-[48px] px-6 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold transition-colors disabled:opacity-40"
+          >
+            {t('demoSell')}
+          </button>
+        </div>
+      </div>
+
+      {/* Interactive Intraday & Multi-Day TradingView Price Chart */}
+      {hasPrice && (
+        <InteractiveChart
+          marketId={asset.market}
+          symbol={asset.symbol}
+          currency={chartCurrency}
+          asset={asset}
+          valueFormat={asset.isSimulatedIndex ? 'index' : 'currency'}
+          timeframes={['1m', '5m', '15m', '1h', '1D', '1W', '1M', '3M', '1Y']}
+          height={380}
+          assetName={asset.name}
+          livePrice={
+            asset.nativeCurrency === 'FX'
+              ? asset.priceNative
+              : chartCurrency === 'INR'
+                ? asset.priceInr
+                : asset.priceUsd || asset.priceNative
+          }
+          liveChangePercent={asset.changePercent}
+          liveUpdatedAt={asset.lastUpdated}
+          onBuy={(prefill) => {
+            setTradePrefill(prefill);
+            setTradeSide('BUY');
+          }}
+          onSell={(prefill) => {
+            setTradePrefill(prefill);
+            setTradeSide('SELL');
+          }}
+        />
+      )}
+
+      {/* Open Position Card */}
+      {openPos && (() => {
+        const metric = positionMetrics[openPos.assetId];
+        const isLong = openPos.positionSide === 'LONG';
+        const currPriceInr = metric?.currentPriceInr ?? (hasPrice ? asset.priceInr : openPos.avgBuyPriceInr);
+        const pnlInr =
+          metric?.unrealizedPnlInr ??
+          (isLong
+            ? (currPriceInr - openPos.avgBuyPriceInr) * openPos.quantity
+            : (openPos.avgBuyPriceInr - currPriceInr) * openPos.quantity);
+        const pnlPct =
+          metric?.unrealizedPnlPercent ??
+          (openPos.usedMarginInr > 0 ? (pnlInr / openPos.usedMarginInr) * 100 : 0);
+        const isPosUp = pnlInr >= 0;
+
+        return (
+          <div className="rounded-2xl border border-blue-200 bg-blue-50/70 p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-blue-900">{t('yourOpenPosition')}</span>
+                <span
+                  className={`text-[11px] font-extrabold px-2 py-0.5 rounded-md ${
+                    isLong
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                      : 'bg-red-50 text-red-700 border border-red-200'
+                  }`}
+                >
+                  {isLong ? t('positionSideLong') : t('positionSideShort')}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowSlTpModal(true)}
+                  className="min-h-[38px] px-3 rounded-xl border border-blue-200 bg-white hover:bg-blue-50 text-slate-800 text-xs font-bold inline-flex items-center gap-1.5"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5 text-blue-600" />
+                  {t('editSlTpBtn')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCloseModal(true)}
+                  className="min-h-[38px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
+                >
+                  {t('closePositionBtn')}
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 bg-white rounded-xl border border-blue-100 p-3.5 text-xs font-mono tabular-nums">
+              <div>
+                <div className="text-[11px] text-slate-500 font-sans">{t('qtyLabel')}</div>
+                <div className="font-bold text-slate-900 mt-0.5" dir="ltr">
+                  {openPos.quantity} {openPos.symbol}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 font-sans">{t('entryPriceLabel')}</div>
+                <div className="font-bold text-slate-900 mt-0.5" dir="ltr">
+                  {formatInr(openPos.entryPriceInr)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 font-sans">{t('avgPriceLabel')}</div>
+                <div className="font-bold text-slate-900 mt-0.5" dir="ltr">
+                  {formatInr(openPos.avgBuyPriceInr)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 font-sans">{t('currentPriceLabel')}</div>
+                <div className="font-bold text-blue-700 mt-0.5" dir="ltr">
+                  {formatInr(currPriceInr)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 font-sans">{t('usedMarginLabel')}</div>
+                <div className="font-bold text-slate-900 mt-0.5" dir="ltr">
+                  {formatInr(openPos.usedMarginInr)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] text-slate-500 font-sans">{t('unrealizedPnl')}</div>
+                <div
+                  dir="ltr"
+                  className={`font-extrabold mt-0.5 ${isPosUp ? 'text-emerald-600' : 'text-red-600'}`}
+                >
+                  {formatSignedInr(pnlInr)} ({formatSignedPercent(pnlPct)})
+                </div>
+              </div>
+            </div>
+
+            {(openPos.stopLossNative || openPos.takeProfitNative || reservedSellQty > 0) && (
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono tabular-nums">
+                {openPos.stopLossNative ? (
+                  <span className="px-2.5 py-1 rounded-md bg-red-50 border border-red-200 text-red-700 font-semibold">
+                    {t('stopLossLabel')}:{' '}
+                    {formatNativeAssetPrice({ ...asset, priceNative: openPos.stopLossNative })}
+                  </span>
+                ) : null}
+                {openPos.takeProfitNative ? (
+                  <span className="px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 text-emerald-700 font-semibold">
+                    {t('takeProfitLabel')}:{' '}
+                    {formatNativeAssetPrice({ ...asset, priceNative: openPos.takeProfitNative })}
+                  </span>
+                ) : null}
+                {reservedSellQty > 0 && isLong && (
+                  <span className="text-amber-800 font-semibold">
+                    {t('availableToSell')}: {availableSellQty} · {t('reservedVirtualQty')}: {reservedSellQty}
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Market Statistics Grid */}
+      <section className="space-y-3">
+        <h2 className="text-base font-bold text-slate-900">{t('marketDetailsFundamentals')}</h2>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="p-4 rounded-xl border border-slate-200 bg-white">
+            <div className="text-xs text-slate-500">{t('dayHigh')}</div>
+            <div className="text-sm font-bold font-mono tabular-nums text-slate-900 mt-1" dir="ltr">
+              {hasPrice ? formatNativeAssetPrice({ ...asset, priceNative: asset.dayHigh }) : '—'}
+            </div>
+          </div>
+          <div className="p-4 rounded-xl border border-slate-200 bg-white">
+            <div className="text-xs text-slate-500">{t('dayLow')}</div>
+            <div className="text-sm font-bold font-mono tabular-nums text-slate-900 mt-1" dir="ltr">
+              {hasPrice ? formatNativeAssetPrice({ ...asset, priceNative: asset.dayLow }) : '—'}
+            </div>
+          </div>
+          <div className="p-4 rounded-xl border border-slate-200 bg-white">
+            <div className="text-xs text-slate-500">{t('prevClose')}</div>
+            <div className="text-sm font-bold font-mono tabular-nums text-slate-900 mt-1" dir="ltr">
+              {hasPrice ? formatNativeAssetPrice({ ...asset, priceNative: asset.prevClose }) : '—'}
+            </div>
+          </div>
+          <div className="p-4 rounded-xl border border-slate-200 bg-white">
+            <div className="text-xs text-slate-500">{t('volumeLiquidity')}</div>
+            <div className="text-sm font-bold font-mono tabular-nums text-slate-900 mt-1">
+              {asset.volumeLabel}
+            </div>
+          </div>
+          <div className="p-4 rounded-xl border border-slate-200 bg-white">
+            <div className="text-xs text-slate-500">{t('marketStatusLabel')}</div>
+            <div className="text-sm font-bold text-slate-900 mt-1">
+              {marketStatus ? translateSessionStatus(marketStatus.statusLabel) : quoteBadge.label}
+            </div>
+          </div>
+          <div className="p-4 rounded-xl border border-slate-200 bg-white">
+            <div className="text-xs text-slate-500">{t('inrValue')}</div>
+            <div className="text-sm font-bold font-mono tabular-nums text-slate-900 mt-1" dir="ltr">
+              {hasPrice ? formatInr(asset.priceInr) : '—'}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {tradeSide && hasPrice && (
+        <DemoTradeModal
+          asset={asset}
+          initialSide={tradeSide}
+          prefill={tradePrefill}
+          onClose={() => {
+            setTradeSide(null);
+            setTradePrefill(undefined);
+          }}
+        />
+      )}
+
+      {showCloseModal && openPos && (
+        <ClosePositionModal
+          position={openPos}
+          onClose={() => setShowCloseModal(false)}
+        />
+      )}
+
+      {showSlTpModal && openPos && (
+        <EditSlTpModal
+          position={openPos}
+          onClose={() => setShowSlTpModal(false)}
+        />
+      )}
+    </div>
+  );
+};

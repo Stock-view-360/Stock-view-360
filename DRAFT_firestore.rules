@@ -1,0 +1,383 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidMarket(m) {
+      return m in ['india', 'us', 'forex', 'bitcoin', 'crypto'];
+    }
+
+    function isValidCurrencyPref(c) {
+      return c in ['INR', 'USD'];
+    }
+
+    function isValidNativeCurrency(c) {
+      return c in ['INR', 'USD', 'FX'];
+    }
+
+    function isValidLanguage(lang) {
+      return lang in [
+        'en', 'hi', 'ur', 'bn', 'pa', 'gu', 'mr', 'ta',
+        'te', 'kn', 'ml', 'or', 'as', 'ne', 'es', 'fr',
+        'de', 'ar', 'zh', 'ja', 'ko', 'pt', 'ru', 'id'
+      ];
+    }
+
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'virtualBalanceInr',
+          'realizedPnlInr', 'currencyPreference', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'virtualBalanceInr',
+          'realizedPnlInr', 'currencyPreference', 'languagePreference',
+          'photoURL', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.displayName is string
+        && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && data.email is string
+        && data.email.size() >= 3 && data.email.size() <= 200
+        && data.virtualBalanceInr is number
+        && data.virtualBalanceInr >= 0 && data.virtualBalanceInr <= 1000000000
+        && data.realizedPnlInr is number
+        && data.realizedPnlInr >= -1000000000 && data.realizedPnlInr <= 1000000000
+        && data.currencyPreference is string
+        && isValidCurrencyPref(data.currencyPreference)
+        && (!('languagePreference' in data) || (data.languagePreference is string && data.languagePreference.size() <= 10 && isValidLanguage(data.languagePreference)))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPosition(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'assetId', 'symbol', 'name', 'market', 'exchange',
+          'nativeCurrency', 'quantity', 'avgBuyPriceInr', 'avgBuyPriceNative',
+          'investedInr', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'assetId', 'symbol', 'name', 'market', 'exchange',
+          'nativeCurrency', 'positionSide', 'quantity', 'entryPriceInr',
+          'entryPriceNative', 'avgBuyPriceInr', 'avgBuyPriceNative',
+          'investedInr', 'usedMarginInr', 'stopLossNative', 'stopLossInr',
+          'takeProfitNative', 'takeProfitInr', 'openedAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.assetId is string
+        && data.assetId.size() >= 1 && data.assetId.size() <= 80
+        && data.assetId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.symbol is string
+        && data.symbol.size() >= 1 && data.symbol.size() <= 30
+        && data.name is string
+        && data.name.size() >= 1 && data.name.size() <= 120
+        && data.market is string
+        && isValidMarket(data.market)
+        && data.exchange is string
+        && data.exchange.size() >= 1 && data.exchange.size() <= 30
+        && data.nativeCurrency is string
+        && isValidNativeCurrency(data.nativeCurrency)
+        && (!('positionSide' in data) || data.positionSide in ['LONG', 'SHORT'])
+        && data.quantity is number && data.quantity > 0 && data.quantity <= 1000000000
+        && (!('entryPriceInr' in data) || (data.entryPriceInr is number && data.entryPriceInr > 0))
+        && (!('entryPriceNative' in data) || (data.entryPriceNative is number && data.entryPriceNative > 0))
+        && data.avgBuyPriceInr is number && data.avgBuyPriceInr > 0
+        && data.avgBuyPriceNative is number && data.avgBuyPriceNative > 0
+        && data.investedInr is number && data.investedInr > 0
+        && (!('usedMarginInr' in data) || (data.usedMarginInr is number && data.usedMarginInr >= 0 && data.usedMarginInr <= 1000000000))
+        && (!('stopLossNative' in data) || (data.stopLossNative is number && data.stopLossNative > 0))
+        && (!('stopLossInr' in data) || (data.stopLossInr is number && data.stopLossInr > 0))
+        && (!('takeProfitNative' in data) || (data.takeProfitNative is number && data.takeProfitNative > 0))
+        && (!('takeProfitInr' in data) || (data.takeProfitInr is number && data.takeProfitInr > 0))
+        && (!('openedAt' in data) || data.openedAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClosedPosition(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'assetId', 'symbol', 'name', 'market', 'exchange',
+          'nativeCurrency', 'positionSide', 'quantity', 'entryPriceNative',
+          'entryPriceInr', 'avgEntryPriceNative', 'avgEntryPriceInr',
+          'exitPriceNative', 'exitPriceInr', 'usedMarginInr',
+          'realizedPnlInr', 'realizedPnlPercent', 'closeReason',
+          'openedAt', 'closedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'assetId', 'symbol', 'name', 'market', 'exchange',
+          'nativeCurrency', 'positionSide', 'quantity', 'entryPriceNative',
+          'entryPriceInr', 'avgEntryPriceNative', 'avgEntryPriceInr',
+          'exitPriceNative', 'exitPriceInr', 'usedMarginInr',
+          'realizedPnlInr', 'realizedPnlPercent', 'closeReason',
+          'openedAt', 'closedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.assetId is string
+        && data.assetId.size() >= 1 && data.assetId.size() <= 80
+        && data.assetId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.symbol is string
+        && data.symbol.size() >= 1 && data.symbol.size() <= 30
+        && data.name is string
+        && data.name.size() >= 1 && data.name.size() <= 120
+        && data.market is string
+        && isValidMarket(data.market)
+        && data.exchange is string
+        && data.exchange.size() >= 1 && data.exchange.size() <= 30
+        && data.nativeCurrency is string
+        && isValidNativeCurrency(data.nativeCurrency)
+        && data.positionSide in ['LONG', 'SHORT']
+        && data.quantity is number && data.quantity > 0 && data.quantity <= 1000000000
+        && data.entryPriceNative is number && data.entryPriceNative > 0
+        && data.entryPriceInr is number && data.entryPriceInr > 0
+        && data.avgEntryPriceNative is number && data.avgEntryPriceNative > 0
+        && data.avgEntryPriceInr is number && data.avgEntryPriceInr > 0
+        && data.exitPriceNative is number && data.exitPriceNative > 0
+        && data.exitPriceInr is number && data.exitPriceInr > 0
+        && data.usedMarginInr is number && data.usedMarginInr >= 0 && data.usedMarginInr <= 1000000000
+        && data.realizedPnlInr is number && data.realizedPnlInr >= -1000000000 && data.realizedPnlInr <= 1000000000
+        && data.realizedPnlPercent is number && data.realizedPnlPercent >= -100000 && data.realizedPnlPercent <= 100000
+        && data.closeReason in ['MANUAL', 'PARTIAL_CLOSE', 'STOP_LOSS', 'TAKE_PROFIT', 'REVERSE']
+        && data.openedAt is timestamp
+        && data.closedAt is timestamp;
+    }
+
+    function isValidTrade(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'assetId', 'symbol', 'name', 'market', 'exchange',
+          'side', 'quantity', 'priceNative', 'priceInr', 'totalInr',
+          'realizedPnlInr', 'dataSource', 'executedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'assetId', 'symbol', 'name', 'market', 'exchange',
+          'side', 'orderType', 'status', 'positionSide', 'tradeAction',
+          'quantity', 'priceNative', 'priceInr', 'limitPriceNative',
+          'limitPriceInr', 'stopLossNative', 'stopLossInr',
+          'takeProfitNative', 'takeProfitInr', 'totalInr', 'reservedInr',
+          'realizedPnlInr', 'dataSource', 'rejectionReason',
+          'createdAt', 'executedAt', 'cancelledAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.assetId is string
+        && data.assetId.size() >= 1 && data.assetId.size() <= 80
+        && data.assetId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.symbol is string
+        && data.symbol.size() >= 1 && data.symbol.size() <= 30
+        && data.name is string
+        && data.name.size() >= 1 && data.name.size() <= 120
+        && data.market is string
+        && isValidMarket(data.market)
+        && data.exchange is string
+        && data.exchange.size() >= 1 && data.exchange.size() <= 30
+        && data.side in ['BUY', 'SELL']
+        && (!('orderType' in data) || data.orderType in ['MARKET', 'LIMIT'])
+        && (!('status' in data) || data.status in ['PENDING', 'EXECUTED', 'CANCELLED', 'REJECTED'])
+        && (!('positionSide' in data) || data.positionSide in ['LONG', 'SHORT'])
+        && (!('tradeAction' in data) || data.tradeAction in [
+          'OPEN_LONG', 'ADD_LONG', 'OPEN_SHORT', 'ADD_SHORT',
+          'CLOSE_LONG', 'CLOSE_SHORT', 'PARTIAL_CLOSE',
+          'STOP_LOSS_CLOSE', 'TAKE_PROFIT_CLOSE', 'LIMIT_ORDER'
+        ])
+        && data.quantity is number && data.quantity > 0 && data.quantity <= 1000000000
+        && data.priceNative is number && data.priceNative > 0
+        && data.priceInr is number && data.priceInr > 0
+        && (!('limitPriceNative' in data) || (data.limitPriceNative is number && data.limitPriceNative >= 0))
+        && (!('limitPriceInr' in data) || (data.limitPriceInr is number && data.limitPriceInr >= 0))
+        && (!('stopLossNative' in data) || (data.stopLossNative is number && data.stopLossNative > 0))
+        && (!('stopLossInr' in data) || (data.stopLossInr is number && data.stopLossInr > 0))
+        && (!('takeProfitNative' in data) || (data.takeProfitNative is number && data.takeProfitNative > 0))
+        && (!('takeProfitInr' in data) || (data.takeProfitInr is number && data.takeProfitInr > 0))
+        && data.totalInr is number && data.totalInr > 0
+        && (!('reservedInr' in data) || (data.reservedInr is number && data.reservedInr >= 0 && data.reservedInr <= 1000000000))
+        && data.realizedPnlInr is number
+        && data.dataSource in ['live', 'demo']
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 240))
+        && (!('createdAt' in data) || data.createdAt is timestamp)
+        && data.executedAt is timestamp
+        && (!('cancelledAt' in data) || data.cancelledAt is timestamp);
+    }
+
+    function isValidWatchlistItem(data, userId) {
+      return data.keys().hasAll(['uid', 'assetId', 'symbol', 'name', 'market', 'addedAt'])
+        && data.keys().hasOnly(['uid', 'assetId', 'symbol', 'name', 'market', 'addedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.assetId is string
+        && data.assetId.size() >= 1 && data.assetId.size() <= 80
+        && data.assetId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.symbol is string
+        && data.symbol.size() >= 1 && data.symbol.size() <= 30
+        && data.name is string
+        && data.name.size() >= 1 && data.name.size() <= 120
+        && data.market is string
+        && isValidMarket(data.market)
+        && data.addedAt is timestamp;
+    }
+
+    // Connection test doc (read-only ping for SDK startup check)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // User Account & Wallet
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().virtualBalanceInr == 1000000
+        && incoming().realizedPnlInr == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['virtualBalanceInr', 'realizedPnlInr', 'updatedAt'])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'currencyPreference', 'displayName', 'languagePreference', 'photoURL', 'updatedAt'
+          ])
+        );
+      allow delete: if isValidId(userId) && isOwner(userId);
+
+      // Open Demo Positions (Master Gate checks parent user doc exists)
+      match /positions/{positionId} {
+        allow get: if isValidId(userId) && isValidId(positionId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(positionId)
+          && isOwner(userId)
+          && isValidPosition(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(positionId)
+          && isOwner(userId)
+          && isValidPosition(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().assetId == existing().assetId
+          && incoming().market == existing().market
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'positionSide', 'quantity', 'entryPriceInr', 'entryPriceNative',
+            'avgBuyPriceInr', 'avgBuyPriceNative', 'investedInr', 'usedMarginInr',
+            'stopLossNative', 'stopLossInr', 'takeProfitNative', 'takeProfitInr',
+            'openedAt', 'updatedAt'
+          ])
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isValidId(userId) && isValidId(positionId) && isOwner(userId);
+      }
+
+      // Archived Closed Demo Positions (Append-only after close)
+      match /closedPositions/{closedId} {
+        allow get: if isValidId(userId) && isValidId(closedId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(closedId)
+          && isOwner(userId)
+          && isValidClosedPosition(incoming(), userId)
+          && incoming().closedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(closedId) && isOwner(userId);
+      }
+
+      // Demo Orders & Trade History (PENDING -> CANCELLED/EXECUTED transitions allowed; terminal states locked)
+      match /trades/{tradeId} {
+        allow get: if isValidId(userId) && isValidId(tradeId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(tradeId)
+          && isOwner(userId)
+          && isValidTrade(incoming(), userId)
+          && (!('status' in incoming()) || incoming().status in ['PENDING', 'EXECUTED', 'REJECTED'])
+          && (!('createdAt' in incoming()) || incoming().createdAt == request.time)
+          && incoming().executedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(tradeId)
+          && isOwner(userId)
+          && isValidTrade(incoming(), userId)
+          && ('status' in existing())
+          && existing().status == 'PENDING'
+          && incoming().uid == existing().uid
+          && incoming().assetId == existing().assetId
+          && incoming().market == existing().market
+          && incoming().side == existing().side
+          && incoming().quantity == existing().quantity
+          && (!('createdAt' in existing()) || incoming().createdAt == existing().createdAt)
+          && (
+            (
+              incoming().status == 'CANCELLED'
+              && incoming().cancelledAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'cancelledAt', 'reservedInr'])
+            )
+            || (
+              incoming().status == 'EXECUTED'
+              && incoming().executedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'executedAt', 'realizedPnlInr', 'priceNative', 'priceInr', 'totalInr', 'reservedInr'
+              ])
+            )
+          )
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isValidId(userId) && isValidId(tradeId) && isOwner(userId);
+      }
+
+      // User Watchlist
+      match /watchlist/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && existing().uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(itemId)
+          && isOwner(userId)
+          && isValidWatchlistItem(incoming(), userId)
+          && incoming().addedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if false;
+        allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+      }
+    }
+  }
+}
