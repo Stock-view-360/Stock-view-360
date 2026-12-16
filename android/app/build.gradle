@@ -6,6 +6,21 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(new FileInputStream(keystorePropertiesFile))
 }
 
+def resolveKeystoreFile = { String rawPath ->
+    if (!rawPath) return null
+    def trimmed = rawPath.trim()
+    if (!trimmed) return null
+    def appRelative = file(trimmed)
+    if (appRelative.exists()) return appRelative
+    def rootRelative = rootProject.file(trimmed)
+    if (rootRelative.exists()) return rootRelative
+    return appRelative
+}
+
+def configuredStorePath = keystoreProperties.getProperty("storeFile") ?: System.getenv("ANDROID_KEYSTORE_PATH")
+def configuredKeystoreFile = resolveKeystoreFile(configuredStorePath)
+def hasReleaseKeystore = configuredKeystoreFile != null && configuredKeystoreFile.exists()
+
 def resolveAdmobAppId = {
     def propVal = project.findProperty("ADMOB_APP_ID")?.toString()?.trim()
     if (propVal) return propVal
@@ -34,23 +49,35 @@ android {
     }
     signingConfigs {
         release {
-            def storePath = keystoreProperties.getProperty("storeFile") ?: System.getenv("ANDROID_KEYSTORE_PATH")
-            if (storePath) {
-                storeFile file(storePath)
-                storePassword keystoreProperties.getProperty("storePassword") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD")
-                keyAlias keystoreProperties.getProperty("keyAlias") ?: System.getenv("ANDROID_KEY_ALIAS")
-                keyPassword keystoreProperties.getProperty("keyPassword") ?: System.getenv("ANDROID_KEY_PASSWORD")
+            if (hasReleaseKeystore) {
+                storeFile configuredKeystoreFile
+                storePassword(keystoreProperties.getProperty("storePassword") ?: System.getenv("ANDROID_KEYSTORE_PASSWORD"))
+                keyAlias(keystoreProperties.getProperty("keyAlias") ?: System.getenv("ANDROID_KEY_ALIAS"))
+                keyPassword(keystoreProperties.getProperty("keyPassword") ?: System.getenv("ANDROID_KEY_PASSWORD"))
+                enableV1Signing true
+                enableV2Signing true
+                enableV3Signing true
             }
         }
     }
     buildTypes {
         release {
             minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-            def storePath = keystoreProperties.getProperty("storeFile") ?: System.getenv("ANDROID_KEYSTORE_PATH")
-            if (storePath) {
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            if (hasReleaseKeystore) {
                 signingConfig signingConfigs.release
             }
+        }
+    }
+    bundle {
+        abi {
+            enableSplit = true
+        }
+        density {
+            enableSplit = true
+        }
+        language {
+            enableSplit = false
         }
     }
 }

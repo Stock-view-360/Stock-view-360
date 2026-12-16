@@ -23,40 +23,46 @@ git checkout -b sync/android-apk-aab
 git push -u origin sync/android-apk-aab
 ```
 
-## 2. Building Android APK & AAB Locally (Android Studio / Gradle)
+## 2. Building Signed Android APK & AAB Locally (Android Studio / Gradle)
 Prerequisites: **Node.js 22+**, **JDK 21**, and **Android Studio / Android SDK (API 36)**.
 
-1. (Optional) Configure `.env` with `VITE_API_BASE_URL` (defaults to the hosted backend URL in native APK/AAB builds) and your production `VITE_ADMOB_*` IDs.
+1. Generate your permanent **Play Store Upload Keystore** (once):
+   ```bash
+   npm run android:keystore
+   ```
+   This creates `android/app/stockview360-upload.jks` and `android/keystore.properties` (both gitignored for safety) and prints your **SHA-1 / SHA-256** fingerprints plus the 4 GitHub Secrets values.
+   Keep a secure offline backup of `stockview360-upload.jks` and its password!
 2. Build web bundle & sync native Android assets:
    ```bash
    npm run cap:sync
    ```
-3. Build a **Debug APK** (installable on any Android phone):
+3. Build a **Signed Release APK** (installable on any Android device):
    ```bash
-   npm run android:apk
-   # Output: android/app/build/outputs/apk/debug/app-debug.apk
+   npm run android:release-apk
+   # Output: android/app/build/outputs/apk/release/app-release.apk
    ```
-4. For signed **Release APK** & **Google Play Store AAB**:
-   - Generate a release keystore (once):
-     ```bash
-     keytool -genkey -v -keystore android/app/release-keystore.jks -keyalg RSA -keysize 2048 -validity 10000 -alias stockview360
-     ```
-   - Copy `android/keystore.properties.example` to `android/keystore.properties` (gitignored) and fill in your passwords.
-   - Build the Play Store bundle:
-     ```bash
-     npm run android:aab
-     # Output: android/app/build/outputs/bundle/release/app-release.aab
-     ```
-   - Or open directly in Android Studio: `npm run android:open` -> **Build > Generate Signed Bundle / APK**.
+4. Build a **Signed Release AAB** (ready to upload to Google Play Console):
+   ```bash
+   npm run android:aab
+   # Output: android/app/build/outputs/bundle/release/app-release.aab
+   ```
+   Or open directly in Android Studio: `npm run android:open` -> **Build > Generate Signed Bundle / APK**.
 
-## 3. Building APK & AAB Automatically via GitHub Actions
-Once pushed to GitHub (`StockView360`), the **Build Android APK & AAB** workflow runs automatically on every push to `main` and publishes downloadable:
+## 3. Signed Release APK & AAB via GitHub Actions
+Every push to `main` runs **Build Android APK & AAB**, verifies both signatures (`apksigner verify` and `jarsigner -verify`), and produces:
+- `StockView360-release-signed-apk`
+- `StockView360-release-signed-aab`
 - `StockView360-debug-apk`
-- `StockView360-release-apk`
-- `StockView360-release-aab`
 
-Optional GitHub Repository Secrets for signed Play Store releases & live AdMob:
-- `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`, `ANDROID_KEY_PASSWORD`
+For **Google Play Store production releases**, add the 4 secrets printed by `npm run android:keystore` under **GitHub → Settings → Secrets and variables → Actions**:
+- `ANDROID_KEYSTORE_BASE64`
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
+
+(If those 4 secrets are not configured yet, the workflow signs the test artifacts with an isolated temporary test keystore labeled `TEST-ONLY` so you can still install and test the APK on Android phones right away without encountering an unsigned APK error.)
+
+Optional AdMob production secrets:
 - `VITE_ADMOB_APP_ID`, `VITE_ADMOB_BANNER_AD_UNIT_ID`, `VITE_ADMOB_INTERSTITIAL_AD_UNIT_ID`, `VITE_ADMOB_REWARDED_AD_UNIT_ID`
 
 ## 4. Google Play Store & AdMob Compliance Notes

@@ -8,6 +8,8 @@ coverage/
 !.env.example
 *.jks
 *.keystore
+*.p12
+*.pfx
 android/keystore.properties
 android/local.properties
 .aistudio/
