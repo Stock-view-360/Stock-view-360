@@ -22,10 +22,11 @@ def configuredKeystoreFile = resolveKeystoreFile(configuredStorePath)
 def hasReleaseKeystore = configuredKeystoreFile != null && configuredKeystoreFile.exists()
 
 def resolveAdmobAppId = {
+    def admobPattern = ~/^ca-app-pub-\d{16}~\d{10}$/
     def propVal = project.findProperty("ADMOB_APP_ID")?.toString()?.trim()
-    if (propVal) return propVal
+    if (propVal && (propVal ==~ admobPattern)) return propVal
     def envVal = System.getenv("VITE_ADMOB_APP_ID")?.trim()
-    if (envVal) return envVal
+    if (envVal && (envVal ==~ admobPattern)) return envVal
     // Official Google Mobile Ads sample Android App ID fallback for local debug builds only
     return "ca-app-pub-3940256099942544~3347511713"
 }

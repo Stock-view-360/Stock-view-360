@@ -56,12 +56,29 @@ jobs:
           SECRET_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           SECRET_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$SECRET_STORE_PASS" ] && [ -n "$SECRET_KEY_ALIAS" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/release-keystore.jks
+          S_B64=$([ -n "$(printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]')" ] && echo "SET" || echo "MISSING")
+          S_PASS=$([ -n "$SECRET_STORE_PASS" ] && echo "SET" || echo "MISSING")
+          S_ALIAS=$([ -n "$(printf '%s' "$SECRET_KEY_ALIAS" | tr -d '[:space:]')" ] && echo "SET" || echo "MISSING")
+          S_KPASS=$([ -n "$SECRET_KEY_PASS" ] && echo "SET" || echo "MISSING")
+
+          if [ "$S_B64" = "SET" ] && [ "$S_PASS" = "SET" ] && [ "$S_ALIAS" = "SET" ]; then
+            CLEAN_ALIAS=$(printf '%s' "$SECRET_KEY_ALIAS" | tr -d '[:space:]')
+            CLEAN_KEY_PASS="${SECRET_KEY_PASS:-$SECRET_STORE_PASS}"
+
+            if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > android/app/release-keystore.jks; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 could not be decoded. Re-copy Secret 4 from MOBILE_SECRETS_COPY_HELPER.html."
+              exit 1
+            fi
+
+            if ! keytool -list -keystore android/app/release-keystore.jks -alias "$CLEAN_ALIAS" -storepass "$SECRET_STORE_PASS" >/dev/null 2>&1; then
+              echo "::error::Keystore alias or password mismatch! Check ANDROID_KEY_ALIAS ($CLEAN_ALIAS) and ANDROID_KEYSTORE_PASSWORD in GitHub Secrets."
+              exit 1
+            fi
+
             echo "ANDROID_KEYSTORE_PATH=release-keystore.jks" >> "$GITHUB_ENV"
             echo "RESOLVED_KEYSTORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
-            echo "RESOLVED_KEY_ALIAS=$SECRET_KEY_ALIAS" >> "$GITHUB_ENV"
-            echo "RESOLVED_KEY_PASSWORD=${SECRET_KEY_PASS:-$SECRET_STORE_PASS}" >> "$GITHUB_ENV"
+            echo "RESOLVED_KEY_ALIAS=$CLEAN_ALIAS" >> "$GITHUB_ENV"
+            echo "RESOLVED_KEY_PASSWORD=$CLEAN_KEY_PASS" >> "$GITHUB_ENV"
             echo "SIGNING_MODE=PRODUCTION" >> "$GITHUB_ENV"
             echo "Using permanent Play Store upload keystore from GitHub Secrets."
           else
@@ -82,7 +99,7 @@ jobs:
             echo "RESOLVED_KEY_ALIAS=stockview360test" >> "$GITHUB_ENV"
             echo "RESOLVED_KEY_PASSWORD=$TEST_PASS" >> "$GITHUB_ENV"
             echo "SIGNING_MODE=TEST_ONLY" >> "$GITHUB_ENV"
-            echo "::warning::GitHub Secrets ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS are not configured yet. Using a temporary test keystore so you can install and test the signed APK on Android. Add your permanent upload keystore secrets before uploading AAB to Google Play Store."
+            echo "::warning::Secrets status -> ANDROID_KEYSTORE_BASE64: $S_B64 | ANDROID_KEYSTORE_PASSWORD: $S_PASS | ANDROID_KEY_ALIAS: $S_ALIAS | ANDROID_KEY_PASSWORD: $S_KPASS. Missing secrets — using temporary test keystore for APK testing only."
           fi
 
       - name: Build Signed Release APK, Signed Release AAB & Debug APK
@@ -92,9 +109,24 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ env.RESOLVED_KEY_PASSWORD }}
           VITE_ADMOB_APP_ID: ${{ secrets.VITE_ADMOB_APP_ID }}
         run: |
+          set -o pipefail
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleDebug assembleRelease bundleRelease --no-daemon
+          run_gradle() {
+            TASK="$1"
+            echo "=== Running ./gradlew $TASK ==="
+            if ! ./gradlew "$TASK" --no-daemon --stacktrace 2>&1 | tee "/tmp/gradle_${TASK}.log"; then
+              ERR_MSG=$(grep -A 6 "What went wrong:" "/tmp/gradle_${TASK}.log" | tr '\n' ' ' | sed 's/  */ /g')
+              if [ -z "$ERR_MSG" ]; then
+                ERR_MSG=$(tail -n 12 "/tmp/gradle_${TASK}.log" | tr '\n' ' ' | sed 's/  */ /g')
+              fi
+              echo "::error::Gradle task $TASK failed: $ERR_MSG"
+              exit 1
+            fi
+          }
+          run_gradle assembleDebug
+          run_gradle assembleRelease
+          run_gradle bundleRelease
 
       - name: Verify APK & AAB Digital Signatures
         run: |
