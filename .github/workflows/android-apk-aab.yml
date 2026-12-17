@@ -153,6 +153,8 @@ jobs:
           echo "Verifying Release AAB signature with jarsigner ..."
           jarsigner -verify -certs "$RELEASE_AAB"
 
+          APK_SHA1=$(keytool -printcert -jarfile "$RELEASE_APK" | grep -m1 'SHA1:' | sed 's/.*SHA1:\s*//')
+
           mkdir -p artifacts_out
           if [ "$SIGNING_MODE" = "PRODUCTION" ]; then
             cp "$RELEASE_APK" artifacts_out/StockView360-release-signed.apk
@@ -172,6 +174,9 @@ jobs:
             fi
             echo "- **Signed Release APK**: Verified via \`apksigner verify\` (V1/V2/V3)"
             echo "- **Signed Release AAB**: Verified via \`jarsigner -verify\`"
+            if [ -n "$APK_SHA1" ]; then
+              echo "- **App Signing SHA-1 (for Firebase Android App)**: \`$APK_SHA1\`"
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Signed Release APK

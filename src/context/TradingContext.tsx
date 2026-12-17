@@ -3,11 +3,13 @@ import {
   createUserWithEmailAndPassword,
   deleteUser,
   EmailAuthProvider,
+  GoogleAuthProvider,
   onAuthStateChanged,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
   sendEmailVerification,
   sendPasswordResetEmail,
+  signInWithCredential,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -33,7 +35,13 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../lib/firebase.ts';
+import firebaseConfig from '../../firebase-applet-config.json';
 import { apiUrl, hasConfiguredBackend, isNativeCapacitorRuntime, wsMarketUrl } from '../lib/apiBase.ts';
+import {
+  hasNativeGoogleAuthPlugin,
+  signInWithNativeGoogle,
+  signOutNativeGoogle,
+} from '../lib/nativeGoogleAuth.ts';
 import {
   getFallbackMarketFeed,
   getFallbackOverview,
@@ -781,6 +789,12 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const signInWithGoogle = useCallback(async (): Promise<AuthActionResult> => {
     setAuthError(null);
     try {
+      if (isNativeCapacitorRuntime() && hasNativeGoogleAuthPlugin()) {
+        const nativeRes = await signInWithNativeGoogle(firebaseConfig.oAuthClientId);
+        const credential = GoogleAuthProvider.credential(nativeRes.idToken);
+        await signInWithCredential(auth, credential);
+        return { ok: true };
+      }
       await signInWithPopup(auth, googleProvider);
       return { ok: true };
     } catch (error) {
@@ -788,6 +802,17 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         typeof error === 'object' && error !== null && 'code' in error
           ? String((error as { code?: unknown }).code || '')
           : '';
+      const rawMsg = error instanceof Error ? error.message : String(error || '');
+      if (code === 'SIGN_IN_CANCELLED' || rawMsg.includes('SIGN_IN_CANCELLED')) {
+        const cancelMsg = t('authErrPopupClosed');
+        setAuthError(cancelMsg);
+        return { ok: false, message: cancelMsg };
+      }
+      if (code === 'DEVELOPER_ERROR_SHA1' || rawMsg.includes('DEVELOPER_ERROR_SHA1') || rawMsg.includes('(code 10)')) {
+        const shaMsg = t('authErrAndroidSha1');
+        setAuthError(shaMsg);
+        return { ok: false, message: shaMsg };
+      }
       if (
         isNativeCapacitorRuntime() &&
         (code.includes('popup-blocked') ||
@@ -804,7 +829,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       setAuthError(msg);
       return { ok: false, message: msg };
     }
-  }, [resolveAuthErr]);
+  }, [resolveAuthErr, t]);
 
   const signInWithEmail = useCallback(
     async (email: string, password: string): Promise<AuthActionResult> => {
@@ -1021,7 +1046,13 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
               ? String((err as { code?: unknown }).code || '')
               : '';
           if (code.includes('requires-recent-login') && !isPasswordProvider) {
-            await reauthenticateWithPopup(user, googleProvider);
+            if (isNativeCapacitorRuntime() && hasNativeGoogleAuthPlugin()) {
+              const nativeRes = await signInWithNativeGoogle(firebaseConfig.oAuthClientId);
+              const credential = GoogleAuthProvider.credential(nativeRes.idToken);
+              await reauthenticateWithCredential(user, credential);
+            } else {
+              await reauthenticateWithPopup(user, googleProvider);
+            }
             await deleteUser(user);
           } else {
             throw err;
@@ -1040,6 +1071,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const signOutUser = useCallback(async () => {
     setAuthError(null);
     clearCloudPortfolioState();
+    await signOutNativeGoogle(firebaseConfig.oAuthClientId);
     await signOut(auth);
   }, [clearCloudPortfolioState]);
 

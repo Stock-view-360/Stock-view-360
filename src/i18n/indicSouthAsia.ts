@@ -365,6 +365,7 @@ export const hi: TranslationDict = {
   authErrTooMany: 'बहुत अधिक प्रयास। कृपया कुछ देर बाद पुनः प्रयास करें।',
   authErrPopupClosed: 'Google साइन-इन पॉपअप पूरा होने से पहले बंद हो गया।',
   authErrAndroidWebViewGoogle: 'Android ऐप में Google साइन-इन पॉपअप काम नहीं करता। कृपया ऊपर ईमेल और पासवर्ड से लॉगिन करें या नया खाता बनाएँ।',
+  authErrAndroidSha1: 'Android में Google लॉगिन चालू करने के लिए Firebase Console में इस ऐप का SHA-1 कोड जोड़ना ज़रूरी है। अभी ईमेल और पासवर्ड से लॉगिन करें या Firebase में SHA-1 जोड़ें।',
   authErrPasswordMismatch: 'पासवर्ड और कन्फ़र्म पासवर्ड मेल नहीं खाते।',
   authErrNameRequired: 'कृपया अपना पूरा नाम दर्ज करें।',
   authErrOperationNotAllowed: 'Firebase Console में ईमेल/पासवर्ड साइन-इन सक्षम नहीं है। कृपया इसे सक्षम करें या Google साइन-इन उपयोग करें।',
