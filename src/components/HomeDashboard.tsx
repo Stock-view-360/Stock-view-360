@@ -52,10 +52,8 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
   const { t } = useLanguage();
   const {
     firebaseUser,
-    isLocalDemoMode,
     isTradingUnlocked,
     isSyncingCloud,
-    activateLocalDemoMode,
     portfolioMetrics,
     overview,
     loadingMarkets,
@@ -202,11 +200,6 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
                   <div>
                     <div className="text-[11px] font-medium text-blue-100 flex items-center gap-2">
                       <span>{t('virtualPortfolioValue')}</span>
-                      {isLocalDemoMode && (
-                        <span className="px-1.5 py-0.5 rounded bg-white/20 text-white text-[10px] font-bold">
-                          Instant Demo
-                        </span>
-                      )}
                     </div>
                     <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums tracking-tight" dir="ltr">
                       {formatInr(portfolioMetrics.totalPortfolioValueInr)}
@@ -313,14 +306,6 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
 
             {!isSyncingCloud && (
               <div className="flex flex-wrap items-center gap-2 shrink-0">
-                <button
-                  type="button"
-                  onClick={activateLocalDemoMode}
-                  className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs sm:text-sm font-extrabold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shadow-xs"
-                >
-                  <Briefcase className="w-4 h-4" />
-                  Instant Demo (₹10L)
-                </button>
                 {firebaseUser && !firebaseUser.emailVerified ? (
                   <button
                     type="button"

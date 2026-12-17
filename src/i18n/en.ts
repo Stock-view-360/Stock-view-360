@@ -376,6 +376,7 @@ export const en = {
   authErrWeakPassword: 'Password must be at least 6 characters long.',
   authErrTooMany: 'Too many attempts. Please wait a moment and try again.',
   authErrPopupClosed: 'Google sign-in popup was closed before completing.',
+  authErrAndroidWebViewGoogle: 'Google Sign-In popup is blocked inside the Android app. Please log in or create an account with Email & Password above.',
   authErrPasswordMismatch: 'Password and Confirm Password do not match.',
   authErrNameRequired: 'Please enter your full name.',
   authErrOperationNotAllowed: 'Email/Password sign-in is not enabled in Firebase Authentication Console yet. Enable it under Authentication → Sign-in method, or use Sign in with Google.',

@@ -32,7 +32,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
   const { t } = useLanguage();
   const {
     firebaseUser,
-    activateLocalDemoMode,
     signInWithEmail,
     registerWithEmail,
     signInWithGoogle,
@@ -369,17 +368,6 @@ export const AuthPage: React.FC<AuthPageProps> = ({
               </button>
 
               <div className="pt-1 flex flex-col gap-2 text-center">
-                <button
-                  type="button"
-                  onClick={() => {
-                    activateLocalDemoMode();
-                    onComplete();
-                  }}
-                  className="min-h-[44px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition-colors shadow-xs"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  Start Instant Demo (₹10,00,000)
-                </button>
                 <button
                   type="button"
                   onClick={() => handleTabChange('register')}

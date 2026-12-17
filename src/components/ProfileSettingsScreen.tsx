@@ -75,7 +75,6 @@ export const ProfileSettingsScreen: React.FC<ProfileSettingsScreenProps> = ({ on
     account,
     firebaseUser,
     isCloudSynced,
-    isLocalDemoMode,
     isTradingUnlocked,
     isSyncingCloud,
     isPasswordProvider,
@@ -544,11 +543,9 @@ export const ProfileSettingsScreen: React.FC<ProfileSettingsScreenProps> = ({ on
             <span>
               {isCloudSynced
                 ? t('cloudSyncedFirebase')
-                : isLocalDemoMode
-                  ? 'Instant Demo Wallet Active (Saved on this device)'
-                  : firebaseUser
-                    ? t('verifyEmailDesc', { email: firebaseUser.email || '' })
-                    : t('guestModeDesc')}
+                : firebaseUser
+                  ? t('verifyEmailDesc', { email: firebaseUser.email || '' })
+                  : t('guestModeDesc')}
             </span>
           </div>
           {isTradingUnlocked ? (

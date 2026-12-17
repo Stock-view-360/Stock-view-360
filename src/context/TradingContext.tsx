@@ -75,65 +75,14 @@ import {
 } from '../utils/formatters.ts';
 
 const BROWSE_PREFS_STORAGE_KEY = 'sv360_browse_prefs_v1';
-const LOCAL_DEMO_STORAGE_KEY = 'sv360_local_demo_wallet_v1';
+const LEGACY_LOCAL_DEMO_STORAGE_KEY = 'sv360_local_demo_wallet_v1';
 
-interface LocalDemoWalletState {
-  enabled: boolean;
-  account: UserAccount;
-  positions: DemoPosition[];
-  closedPositions: ClosedPosition[];
-  trades: DemoTrade[];
-}
-
-function createInitialLocalDemoState(): LocalDemoWalletState {
-  const now = new Date().toISOString();
-  return {
-    enabled: false,
-    account: {
-      uid: 'local-demo-wallet',
-      displayName: 'Demo Trader',
-      email: 'demo@stockview360.local',
-      virtualBalanceInr: INITIAL_VIRTUAL_BALANCE_INR,
-      realizedPnlInr: 0,
-      currencyPreference: 'INR',
-      createdAt: now,
-      updatedAt: now,
-    },
-    positions: [],
-    closedPositions: [],
-    trades: [],
-  };
-}
-
-function loadLocalDemoState(): LocalDemoWalletState {
-  try {
-    const raw = localStorage.getItem(LOCAL_DEMO_STORAGE_KEY);
-    if (!raw) return createInitialLocalDemoState();
-    const parsed = JSON.parse(raw) as Partial<LocalDemoWalletState>;
-    const base = createInitialLocalDemoState();
-    return {
-      enabled: Boolean(parsed?.enabled),
-      account:
-        parsed?.account && typeof parsed.account.virtualBalanceInr === 'number'
-          ? { ...base.account, ...parsed.account }
-          : base.account,
-      positions: Array.isArray(parsed?.positions)
-        ? parsed.positions.map(normalizeClientPosition)
-        : [],
-      closedPositions: Array.isArray(parsed?.closedPositions) ? parsed.closedPositions : [],
-      trades: Array.isArray(parsed?.trades) ? parsed.trades : [],
-    };
-  } catch {
-    return createInitialLocalDemoState();
+try {
+  if (typeof window !== 'undefined') {
+    window.localStorage.removeItem(LEGACY_LOCAL_DEMO_STORAGE_KEY);
   }
-}
-
-function saveLocalDemoState(state: LocalDemoWalletState) {
-  try {
-    localStorage.setItem(LOCAL_DEMO_STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Ignore storage quota errors
-  }
+} catch {
+  // Ignore storage access issues
 }
 
 interface BrowsePreferencesState {
@@ -274,12 +223,9 @@ interface TradingContextValue {
   firebaseUser: User | null;
   authError: string | null;
   isCloudSynced: boolean;
-  isLocalDemoMode: boolean;
   isTradingUnlocked: boolean;
   isSyncingCloud: boolean;
   isPasswordProvider: boolean;
-  activateLocalDemoMode: () => void;
-  exitLocalDemoMode: () => void;
   account: UserAccount;
   positions: DemoPosition[];
   closedPositions: ClosedPosition[];
@@ -366,7 +312,6 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
 
   const [browsePrefs, setBrowsePrefs] = useState<BrowsePreferencesState>(() => loadBrowsePrefs());
-  const [localDemoState, setLocalDemoState] = useState<LocalDemoWalletState>(() => loadLocalDemoState());
   const [cloudAccount, setCloudAccount] = useState<UserAccount | null>(null);
   const [cloudPositions, setCloudPositions] = useState<DemoPosition[]>([]);
   const [cloudClosedPositions, setCloudClosedPositions] = useState<ClosedPosition[]>([]);
@@ -385,33 +330,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [marketErrors, setMarketErrors] = useState<Record<string, string | null>>({});
 
   const isCloudSynced = Boolean(firebaseUser && firebaseUser.emailVerified && cloudAccount);
-  const isLocalDemoMode = Boolean(!isCloudSynced && localDemoState.enabled);
-  const isTradingUnlocked = isCloudSynced || isLocalDemoMode;
+  const isTradingUnlocked = isCloudSynced;
   const isPasswordProvider = Boolean(
     firebaseUser?.providerData?.some((p) => p.providerId === 'password')
   );
-
-  const activateLocalDemoMode = useCallback(() => {
-    setLocalDemoState((prev) => {
-      const next: LocalDemoWalletState = {
-        ...prev,
-        enabled: true,
-      };
-      saveLocalDemoState(next);
-      return next;
-    });
-  }, []);
-
-  const exitLocalDemoMode = useCallback(() => {
-    setLocalDemoState((prev) => {
-      const next: LocalDemoWalletState = {
-        ...prev,
-        enabled: false,
-      };
-      saveLocalDemoState(next);
-      return next;
-    });
-  }, []);
 
   const clearCloudPortfolioState = useCallback(() => {
     setCloudAccount(null);
@@ -874,8 +796,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           code.includes('internal-error') ||
           code.includes('popup-closed-by-user'))
       ) {
-        const nativeMsg =
-          'Google Sign-In popup is blocked inside Android WebView. Use Email Login/Register below or tap "Start Instant Demo (₹10,00,000)" to trade immediately.';
+        const nativeMsg = t('authErrAndroidWebViewGoogle');
         setAuthError(nativeMsg);
         return { ok: false, message: nativeMsg };
       }
@@ -1136,26 +1057,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     [firebaseUser?.displayName, firebaseUser?.email, browsePrefs.currencyPreference]
   );
 
-  const account = isCloudSynced && cloudAccount
-    ? cloudAccount
-    : isLocalDemoMode
-      ? localDemoState.account
-      : unauthenticatedAccount;
-  const positions = isCloudSynced
-    ? cloudPositions
-    : isLocalDemoMode
-      ? localDemoState.positions
-      : [];
-  const closedPositions = isCloudSynced
-    ? cloudClosedPositions
-    : isLocalDemoMode
-      ? localDemoState.closedPositions
-      : [];
-  const trades = isCloudSynced
-    ? cloudTrades
-    : isLocalDemoMode
-      ? localDemoState.trades
-      : [];
+  const account = isCloudSynced && cloudAccount ? cloudAccount : unauthenticatedAccount;
+  const positions = isCloudSynced ? cloudPositions : [];
+  const closedPositions = isCloudSynced ? cloudClosedPositions : [];
+  const trades = isCloudSynced ? cloudTrades : [];
   const watchlist = isCloudSynced ? cloudWatchlist : browsePrefs.watchlist;
 
   const registerAssets = useCallback((assets: MarketAsset[]) => {
@@ -1480,58 +1385,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const commitBackendMutation = useCallback(
     async (mut: BackendMutationResponse, existedBefore?: boolean) => {
-      if (!isTradingUnlocked) {
+      if (!isCloudSynced || !firebaseUser || !firebaseUser.emailVerified) {
         throw new Error(t('errAuthRequired'));
       }
       const nowIso = new Date().toISOString();
-
-      if (isLocalDemoMode || !isCloudSynced || !firebaseUser || !firebaseUser.emailVerified) {
-        setLocalDemoState((prev) => {
-          let nextPositions = prev.positions.slice();
-          if (mut.deletedPositionAssetId) {
-            const delId = sanitizeFirestoreId(mut.deletedPositionAssetId);
-            nextPositions = nextPositions.filter((p) => p.assetId !== delId);
-          } else if (mut.upsertedPosition) {
-            const up = normalizeClientPosition(mut.upsertedPosition);
-            const exists = nextPositions.some((p) => p.assetId === up.assetId);
-            nextPositions = exists
-              ? nextPositions.map((p) => (p.assetId === up.assetId ? up : p))
-              : [up, ...nextPositions];
-          }
-
-          let nextClosed = prev.closedPositions;
-          if (mut.closedPosition) {
-            nextClosed = [mut.closedPosition, ...prev.closedPositions].slice(0, 200);
-          }
-
-          let nextTrades = prev.trades;
-          if (mut.createdTrade) {
-            nextTrades = [mut.createdTrade, ...prev.trades].slice(0, 150);
-          }
-          if (mut.updatedTrade) {
-            nextTrades = nextTrades.map((tr) =>
-              tr.id === mut.updatedTrade!.id ? mut.updatedTrade! : tr
-            );
-          }
-
-          const next: LocalDemoWalletState = {
-            ...prev,
-            enabled: true,
-            account: {
-              ...prev.account,
-              virtualBalanceInr: mut.newBalanceInr,
-              realizedPnlInr: mut.newRealizedPnlInr,
-              updatedAt: nowIso,
-            },
-            positions: nextPositions,
-            closedPositions: nextClosed,
-            trades: nextTrades,
-          };
-          saveLocalDemoState(next);
-          return next;
-        });
-        return;
-      }
 
       {
         const uid = firebaseUser.uid;
@@ -1730,8 +1587,6 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
     },
     [
-      isTradingUnlocked,
-      isLocalDemoMode,
       isCloudSynced,
       firebaseUser,
       account.virtualBalanceInr,
@@ -2404,16 +2259,6 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           handleFirestoreError(error, OperationType.UPDATE, `users/${uid}`);
         }
       } else {
-        if (isLocalDemoMode) {
-          setLocalDemoState((prev) => {
-            const next: LocalDemoWalletState = {
-              ...prev,
-              account: { ...prev.account, currencyPreference: pref, updatedAt: new Date().toISOString() },
-            };
-            saveLocalDemoState(next);
-            return next;
-          });
-        }
         setBrowsePrefs((prev) => {
           const next: BrowsePreferencesState = {
             ...prev,
@@ -2424,7 +2269,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         });
       }
     },
-    [isCloudSynced, isLocalDemoMode, firebaseUser, cloudAccount]
+    [isCloudSynced, firebaseUser, cloudAccount]
   );
 
   const setAppLanguage = useCallback(
@@ -2446,24 +2291,6 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   );
 
   const resetDemoAccount = useCallback(async () => {
-    if (isLocalDemoMode) {
-      setLocalDemoState((prev) => {
-        const fresh = createInitialLocalDemoState();
-        const next: LocalDemoWalletState = {
-          ...fresh,
-          enabled: true,
-          account: {
-            ...fresh.account,
-            currencyPreference: prev.account.currencyPreference,
-          },
-        };
-        saveLocalDemoState(next);
-        return next;
-      });
-      setBackendValuation(null);
-      return;
-    }
-
     if (!isCloudSynced || !firebaseUser) {
       return;
     }
@@ -2508,19 +2335,16 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
     }
-  }, [isLocalDemoMode, isCloudSynced, firebaseUser]);
+  }, [isCloudSynced, firebaseUser]);
 
   const value: TradingContextValue = {
     authReady,
     firebaseUser,
     authError,
     isCloudSynced,
-    isLocalDemoMode,
     isTradingUnlocked,
     isSyncingCloud,
     isPasswordProvider,
-    activateLocalDemoMode,
-    exitLocalDemoMode,
     account,
     positions,
     closedPositions,

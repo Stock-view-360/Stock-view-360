@@ -62,7 +62,6 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
     firebaseUser,
     isTradingUnlocked,
     isSyncingCloud,
-    activateLocalDemoMode,
     account,
     positions,
     reservedBuyInr,
@@ -594,15 +593,6 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={activateLocalDemoMode}
-                className="w-full min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-xs"
-              >
-                <ShieldCheck className="w-4 h-4" />
-                Start Instant Demo (₹10,00,000)
-              </button>
-
               {authTab !== 'forgot' && (
                 <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
                   <button
@@ -916,14 +906,6 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
               )}
 
               <div className="space-y-2.5">
-                <button
-                  type="button"
-                  onClick={activateLocalDemoMode}
-                  className="w-full min-h-[46px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  Start Instant Demo (₹10,00,000)
-                </button>
                 <button
                   type="button"
                   disabled={authBusy}
