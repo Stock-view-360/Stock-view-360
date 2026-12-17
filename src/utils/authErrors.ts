@@ -19,7 +19,13 @@ export function mapFirebaseAuthErrorKey(err: unknown): { key: TranslationKey; fa
   if (code.includes('email-already-in-use')) return { key: 'authErrEmailInUse' };
   if (code.includes('weak-password')) return { key: 'authErrWeakPassword' };
   if (code.includes('too-many-requests')) return { key: 'authErrTooMany' };
-  if (code.includes('popup-closed-by-user') || code.includes('cancelled-popup-request')) {
+  if (
+    code.includes('popup-closed-by-user') ||
+    code.includes('cancelled-popup-request') ||
+    code.includes('popup-blocked') ||
+    code.includes('unauthorized-domain') ||
+    code.includes('operation-not-supported-in-this-environment')
+  ) {
     return { key: 'authErrPopupClosed' };
   }
   if (code.includes('operation-not-allowed')) return { key: 'authErrOperationNotAllowed' };

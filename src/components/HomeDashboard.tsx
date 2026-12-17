@@ -52,8 +52,10 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
   const { t } = useLanguage();
   const {
     firebaseUser,
-    isCloudSynced,
+    isLocalDemoMode,
+    isTradingUnlocked,
     isSyncingCloud,
+    activateLocalDemoMode,
     portfolioMetrics,
     overview,
     loadingMarkets,
@@ -185,7 +187,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
     <div className="space-y-6">
       {/* Compact Top Portfolio Bar — Keeps All 5 Markets Immediately Visible Above the Fold */}
       <section className="rounded-2xl border border-slate-200 bg-gradient-to-br from-blue-700 via-blue-600 to-emerald-600 p-4 sm:p-5 text-white shadow-xs">
-        {isCloudSynced ? (
+        {isTradingUnlocked ? (
           <>
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
@@ -198,8 +200,13 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
                 </div>
                 <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 min-w-0">
                   <div>
-                    <div className="text-[11px] font-medium text-blue-100">
-                      {t('virtualPortfolioValue')}
+                    <div className="text-[11px] font-medium text-blue-100 flex items-center gap-2">
+                      <span>{t('virtualPortfolioValue')}</span>
+                      {isLocalDemoMode && (
+                        <span className="px-1.5 py-0.5 rounded bg-white/20 text-white text-[10px] font-bold">
+                          Instant Demo
+                        </span>
+                      )}
                     </div>
                     <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums tracking-tight" dir="ltr">
                       {formatInr(portfolioMetrics.totalPortfolioValueInr)}
@@ -306,6 +313,14 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
 
             {!isSyncingCloud && (
               <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={activateLocalDemoMode}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 text-xs sm:text-sm font-extrabold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shadow-xs"
+                >
+                  <Briefcase className="w-4 h-4" />
+                  Instant Demo (₹10L)
+                </button>
                 {firebaseUser && !firebaseUser.emailVerified ? (
                   <button
                     type="button"
@@ -328,7 +343,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
                     <button
                       type="button"
                       onClick={() => onNavigate('register')}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                      className="min-h-[40px] px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/30 text-xs sm:text-sm font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
                     >
                       <UserPlus className="w-4 h-4" />
                       {t('registerBtn')}

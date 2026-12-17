@@ -39,7 +39,7 @@ import type { MarketAsset, MarketId } from './types/market.ts';
 import { formatInr } from './utils/formatters.ts';
 
 const AppShell: React.FC = () => {
-  const { account, firebaseUser, isCloudSynced, signOutUser, lastTriggerNotice, dismissTriggerNotice } = useTrading();
+  const { account, firebaseUser, isTradingUnlocked, signOutUser, lastTriggerNotice, dismissTriggerNotice } = useTrading();
   const { setSuppression, maybeShowInterstitial } = useAdMob();
   const { t, dir, languageMeta } = useLanguage();
   const [screen, setScreen] = useState<AppScreen>('home');
@@ -264,7 +264,7 @@ const AppShell: React.FC = () => {
                 <Download className="w-3.5 h-3.5" />
                 {t('installApp')}
               </button>
-            ) : isCloudSynced ? (
+            ) : isTradingUnlocked ? (
               <button
                 type="button"
                 onClick={() => navigateTo('portfolio')}

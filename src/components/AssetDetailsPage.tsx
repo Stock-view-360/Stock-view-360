@@ -12,7 +12,8 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext.tsx';
 import { useTrading } from '../context/TradingContext.tsx';
-import { apiUrl } from '../lib/apiBase.ts';
+import { apiUrl, hasConfiguredBackend } from '../lib/apiBase.ts';
+import { getFallbackAsset } from '../lib/clientMarketFallback.ts';
 import type { MarketAsset } from '../types/market.ts';
 import type { ChartPrefillPayload } from '../types/chartTools.ts';
 import {
@@ -72,31 +73,39 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
     setLoadingQuote(true);
     setQuoteError(null);
     try {
-      const res = await fetch(
-        apiUrl(`/api/asset/${initialAsset.market}/${encodeURIComponent(initialAsset.symbol)}`)
-      );
-      const rawText = await res.text();
       let data: { asset?: MarketAsset | null; apiError?: string; error?: string } | null = null;
-      if (rawText) {
+      if (hasConfiguredBackend()) {
         try {
-          data = JSON.parse(rawText) as { asset?: MarketAsset | null; apiError?: string; error?: string };
+          const res = await fetch(
+            apiUrl(`/api/asset/${initialAsset.market}/${encodeURIComponent(initialAsset.symbol)}`)
+          );
+          const rawText = await res.text();
+          if (rawText) {
+            try {
+              data = JSON.parse(rawText) as { asset?: MarketAsset | null; apiError?: string; error?: string };
+            } catch {
+              data = null;
+            }
+          }
+          if (!res.ok || !data || typeof data !== 'object' || !data.asset) {
+            data = null;
+          }
         } catch {
           data = null;
         }
       }
-      if (!res.ok) {
-        throw new Error(data?.error || data?.apiError || `Unable to fetch quote (${res.status})`);
+
+      if (!data) {
+        data = await getFallbackAsset(initialAsset.market, initialAsset.symbol);
       }
-      if (!data || typeof data !== 'object') {
-        throw new Error(t('quoteUnavailable'));
-      }
-      if (data.asset && typeof data.asset === 'object') {
+
+      if (data?.asset && typeof data.asset === 'object') {
         setFetchedAsset(data.asset);
         registerAssets([data.asset]);
       } else {
-        setQuoteError(data.apiError || t('quoteUnavailable'));
+        setQuoteError(data?.apiError || t('quoteUnavailable'));
       }
-      if (data.apiError) {
+      if (data?.apiError) {
         setQuoteError(data.apiError);
       }
     } catch (err) {

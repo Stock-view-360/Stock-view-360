@@ -34,7 +34,8 @@ import {
 import { useLanguage } from '../context/LanguageContext.tsx';
 import { useTrading } from '../context/TradingContext.tsx';
 import { useAdMobOptional } from '../context/AdMobContext.tsx';
-import { apiUrl } from '../lib/apiBase.ts';
+import { apiUrl, hasConfiguredBackend } from '../lib/apiBase.ts';
+import { getFallbackChart } from '../lib/clientMarketFallback.ts';
 import type {
   ChartFeedResponse,
   ChartPoint,
@@ -177,7 +178,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 }) => {
   const { t } = useLanguage();
   const {
-    isCloudSynced,
+    isTradingUnlocked,
     account,
     allAssetsMap,
     positions,
@@ -298,7 +299,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   }, [assetProp, allAssetsMap, marketId, symbol]);
 
   const openPos = useMemo(() => {
-    if (!isCloudSynced) return undefined;
+    if (!isTradingUnlocked) return undefined;
     if (resolvedAsset) {
       const byId = positions.find((p) => p.assetId === sanitizeFirestoreId(resolvedAsset.assetId));
       if (byId) return byId;
@@ -306,17 +307,17 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     return positions.find(
       (p) => p.market === marketId && p.symbol.toUpperCase() === symbol.toUpperCase()
     );
-  }, [isCloudSynced, resolvedAsset, positions, marketId, symbol]);
+  }, [isTradingUnlocked, resolvedAsset, positions, marketId, symbol]);
 
   const assetPendingOrders = useMemo(() => {
-    if (!isCloudSynced) return [];
+    if (!isTradingUnlocked) return [];
     const targetId = resolvedAsset ? sanitizeFirestoreId(resolvedAsset.assetId) : '';
     return pendingOrders.filter(
       (o) =>
         (targetId && o.assetId === targetId) ||
         (o.market === marketId && o.symbol.toUpperCase() === symbol.toUpperCase())
     );
-  }, [isCloudSynced, pendingOrders, resolvedAsset, marketId, symbol]);
+  }, [isTradingUnlocked, pendingOrders, resolvedAsset, marketId, symbol]);
 
   // Currency conversion ratio between chart axis values and native asset order values
   const { nativeToChartRatio, chartToNativeRatio, unitInrPerChartUnit } = useMemo(() => {
@@ -459,26 +460,29 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       if (!silent) setLoading(true);
       setError(null);
       try {
-        const res = await fetch(
-          apiUrl(`/api/chart/${marketId}/${encodeURIComponent(symbol)}?range=${timeframe}&currency=${currency}`)
-        );
-        const text = await res.text();
         let data: (ChartFeedResponse & { error?: unknown }) | null = null;
-        if (text) {
+        if (hasConfiguredBackend()) {
           try {
-            data = JSON.parse(text) as ChartFeedResponse & { error?: unknown };
+            const res = await fetch(
+              apiUrl(`/api/chart/${marketId}/${encodeURIComponent(symbol)}?range=${timeframe}&currency=${currency}`)
+            );
+            const text = await res.text();
+            if (text) {
+              try {
+                data = JSON.parse(text) as ChartFeedResponse & { error?: unknown };
+              } catch {
+                data = null;
+              }
+            }
+            if (!res.ok || !data || typeof data !== 'object' || !Array.isArray(data.points) || data.points.length === 0) {
+              data = null;
+            }
           } catch {
             data = null;
           }
         }
-        if (!res.ok) {
-          throw new Error(
-            (data && typeof data.error === 'string' ? data.error : null) ||
-              `Chart error (${res.status})`
-          );
-        }
-        if (!data || typeof data !== 'object') {
-          throw new Error(t('noChartData'));
+        if (!data) {
+          data = await getFallbackChart(marketId, symbol, timeframe, currency);
         }
         const validPoints = Array.isArray(data.points)
           ? data.points.filter(
@@ -2189,8 +2193,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         quantity: Number.isFinite(qtyNum) && qtyNum > 0 ? qtyNum : undefined,
       };
 
-      // If user hasn't signed in/verified yet, open DemoTradeModal prefilled with exact chart setup
-      if (!isCloudSynced) {
+      // If user hasn't unlocked trading yet, open DemoTradeModal prefilled with exact chart setup
+      if (!isTradingUnlocked) {
         if (targetSide === 'BUY' && onBuy) {
           onBuy(prefill);
           return;
@@ -2226,7 +2230,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       draftOrder,
       resolvedAsset,
       chartToNativeRatio,
-      isCloudSynced,
+      isTradingUnlocked,
       onBuy,
       onSell,
       executeDemoOrder,
@@ -4052,7 +4056,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
               )}
               <span className={`text-[11px] font-mono tabular-nums ${palette.mutedText}`}>
                 {formatInr(draftMarginInr)}
-                {isCloudSynced && ` / ${formatInr(account.virtualBalanceInr)}`}
+                {isTradingUnlocked && ` / ${formatInr(account.virtualBalanceInr)}`}
               </span>
 
               {(onBuy || onSell) && (

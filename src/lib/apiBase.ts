@@ -25,6 +25,13 @@ export function isNativeCapacitorRuntime(): boolean {
   return proto === 'capacitor:' || proto === 'ionic:' || proto === 'file:';
 }
 
+export function hasConfiguredBackend(): boolean {
+  if (!isNativeCapacitorRuntime()) {
+    return true;
+  }
+  return Boolean(readViteApiBaseUrl());
+}
+
 export function getApiBaseUrl(): string {
   const configured = readViteApiBaseUrl();
   if (configured) {

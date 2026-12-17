@@ -74,8 +74,11 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
   const {
     authReady,
     firebaseUser,
-    isCloudSynced,
+    isLocalDemoMode,
+    isTradingUnlocked,
     isSyncingCloud,
+    activateLocalDemoMode,
+    exitLocalDemoMode,
     signInWithGoogle,
     resendVerificationEmail,
     refreshVerificationStatus,
@@ -443,7 +446,7 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
     );
   }
 
-  if (!firebaseUser) {
+  if (!isTradingUnlocked && !firebaseUser) {
     return (
       <div className="space-y-6">
         <div>
@@ -478,6 +481,15 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
             <button
               type="button"
               disabled={authBusy}
+              onClick={activateLocalDemoMode}
+              className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 disabled:opacity-50 shadow-xs"
+            >
+              <Briefcase className="w-4 h-4" />
+              Start Instant Demo (₹10,00,000)
+            </button>
+            <button
+              type="button"
+              disabled={authBusy}
               onClick={() => openLoginScreen('login')}
               className="min-h-[44px] px-5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 disabled:opacity-50"
             >
@@ -488,7 +500,7 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
               type="button"
               disabled={authBusy}
               onClick={() => openLoginScreen('register')}
-              className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 disabled:opacity-50"
+              className="min-h-[44px] px-5 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs sm:text-sm font-bold inline-flex items-center gap-2 disabled:opacity-50"
             >
               <UserPlus className="w-4 h-4" />
               {t('createAccountBtn')}
@@ -544,7 +556,7 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
     );
   }
 
-  if (!isCloudSynced) {
+  if (!isTradingUnlocked && firebaseUser) {
     return (
       <div className="space-y-6">
         <div>
@@ -574,6 +586,15 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
           )}
 
           <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+            <button
+              type="button"
+              disabled={authBusy}
+              onClick={activateLocalDemoMode}
+              className="min-h-[44px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-2 disabled:opacity-50"
+            >
+              <Briefcase className="w-4 h-4" />
+              Start Instant Demo (₹10,00,000)
+            </button>
             <button
               type="button"
               disabled={authBusy}
@@ -608,9 +629,33 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-xl sm:text-2xl font-bold text-slate-900">{t('virtualPortfolio')}</h1>
-        <p className="text-xs sm:text-sm text-slate-500 mt-0.5">{t('virtualPortfolioSub')}</p>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900">{t('virtualPortfolio')}</h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">{t('virtualPortfolioSub')}</p>
+        </div>
+
+        {isLocalDemoMode && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="px-2.5 py-1 rounded-lg bg-blue-50 border border-blue-200 text-blue-800 text-xs font-bold">
+              Instant Demo Wallet (Local)
+            </span>
+            <button
+              type="button"
+              onClick={() => openLoginScreen('login')}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold"
+            >
+              {t('loginBtn')}
+            </button>
+            <button
+              type="button"
+              onClick={exitLocalDemoMode}
+              className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-600 text-xs font-semibold"
+            >
+              Exit Demo
+            </button>
+          </div>
+        )}
       </div>
 
       {actionToast && (

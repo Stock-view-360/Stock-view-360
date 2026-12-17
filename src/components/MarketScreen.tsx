@@ -17,7 +17,8 @@ import {
 } from 'lucide-react';
 import { useTrading } from '../context/TradingContext.tsx';
 import { useLanguage } from '../context/LanguageContext.tsx';
-import { apiUrl } from '../lib/apiBase.ts';
+import { apiUrl, hasConfiguredBackend } from '../lib/apiBase.ts';
+import { getFallbackMarketFeed } from '../lib/clientMarketFallback.ts';
 import type { MarketAsset, MarketFeedResponse, MarketId, SortOption } from '../types/market.ts';
 import type { ChartPrefillPayload } from '../types/chartTools.ts';
 import {
@@ -107,21 +108,34 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
         if (debouncedSearch) {
           params.set('search', debouncedSearch);
         }
-        const res = await fetch(apiUrl(`/api/markets/${marketId}?${params.toString()}`));
-        const rawText = await res.text();
         let data: (MarketFeedResponse & { error?: string; details?: string }) | null = null;
-        if (rawText) {
+        if (hasConfiguredBackend()) {
           try {
-            data = JSON.parse(rawText) as MarketFeedResponse & { error?: string; details?: string };
+            const res = await fetch(apiUrl(`/api/markets/${marketId}?${params.toString()}`));
+            const rawText = await res.text();
+            if (rawText) {
+              try {
+                data = JSON.parse(rawText) as MarketFeedResponse & { error?: string; details?: string };
+              } catch {
+                data = null;
+              }
+            }
+            if (!res.ok || !data || typeof data !== 'object' || !Array.isArray(data.assets)) {
+              data = null;
+            }
           } catch {
             data = null;
           }
         }
-        if (!res.ok) {
-          throw new Error(data?.error || data?.details || `Market API error (${res.status})`);
-        }
-        if (!data || typeof data !== 'object' || !Array.isArray(data.assets)) {
-          throw new Error('Invalid market feed payload returned.');
+        if (!data) {
+          data = await getFallbackMarketFeed(marketId, {
+            page,
+            pageSize: PAGE_SIZE,
+            search: debouncedSearch,
+            exchange: exchangeFilter,
+            category: categoryFilter,
+            sort: sortOption,
+          });
         }
         setPagedFeed(data);
         if (data.assets.length > 0) {
@@ -252,7 +266,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
 
   // Hydrate live quote automatically if user selects a paginated stock whose quote is still pending
   useEffect(() => {
-    if (!featuredMarketAsset) return;
+    if (!featuredMarketAsset || !hasConfiguredBackend()) return;
     if (!featuredMarketAsset.quotePending && featuredMarketAsset.priceNative > 0) return;
     let cancelled = false;
     (async () => {

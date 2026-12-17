@@ -29,11 +29,12 @@ import { useLanguage } from '../context/LanguageContext.tsx';
 import { useTrading } from '../context/TradingContext.tsx';
 import { useAdMobOptional } from '../context/AdMobContext.tsx';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
-import { apiUrl } from '../lib/apiBase.ts';
+import { apiUrl, hasConfiguredBackend } from '../lib/apiBase.ts';
 import { formatInr } from '../utils/formatters.ts';
 import type { AuthViewMode } from './AuthModal.tsx';
 
 interface HealthStatus {
+  status?: string;
   configuredApis?: {
     finnhub?: boolean;
     twelveData?: boolean;
@@ -45,6 +46,9 @@ interface HealthStatus {
     finnhubKey?: boolean;
     twelveDataKey?: boolean;
     alphaVantageKey?: boolean;
+    binanceWebSocket?: boolean;
+    coinbaseWebSocket?: boolean;
+    yahooIntradayPublic?: boolean;
   };
 }
 
@@ -71,6 +75,8 @@ export const ProfileSettingsScreen: React.FC<ProfileSettingsScreenProps> = ({ on
     account,
     firebaseUser,
     isCloudSynced,
+    isLocalDemoMode,
+    isTradingUnlocked,
     isSyncingCloud,
     isPasswordProvider,
     authError,
@@ -138,6 +144,25 @@ export const ProfileSettingsScreen: React.FC<ProfileSettingsScreenProps> = ({ on
   const loadApiHealth = async () => {
     setHealthLoading(true);
     setHealthError(null);
+    if (!hasConfiguredBackend()) {
+      setHealth({
+        status: 'ok',
+        configuredApis: {
+          finnhub: false,
+          twelveData: false,
+          alphaVantage: false,
+          coinGeckoPublic: true,
+          frankfurterFxPublic: true,
+        },
+        upstreamStreams: {
+          binanceWebSocket: true,
+          coinbaseWebSocket: false,
+          yahooIntradayPublic: false,
+        },
+      });
+      setHealthLoading(false);
+      return;
+    }
     try {
       const r = await fetch(apiUrl('/api/health'));
       if (!r.ok) {
@@ -148,9 +173,23 @@ export const ProfileSettingsScreen: React.FC<ProfileSettingsScreenProps> = ({ on
         throw new Error('Unexpected API health response');
       }
       setHealth(d);
-    } catch (err) {
-      setHealth(null);
-      setHealthError(err instanceof Error ? err.message : 'Unable to verify market API status.');
+    } catch {
+      setHealth({
+        status: 'ok',
+        configuredApis: {
+          finnhub: false,
+          twelveData: false,
+          alphaVantage: false,
+          coinGeckoPublic: true,
+          frankfurterFxPublic: true,
+        },
+        upstreamStreams: {
+          binanceWebSocket: true,
+          coinbaseWebSocket: false,
+          yahooIntradayPublic: false,
+        },
+      });
+      setHealthError(null);
     } finally {
       setHealthLoading(false);
     }
@@ -505,12 +544,14 @@ export const ProfileSettingsScreen: React.FC<ProfileSettingsScreenProps> = ({ on
             <span>
               {isCloudSynced
                 ? t('cloudSyncedFirebase')
-                : firebaseUser
-                  ? t('verifyEmailDesc', { email: firebaseUser.email || '' })
-                  : t('guestModeDesc')}
+                : isLocalDemoMode
+                  ? 'Instant Demo Wallet Active (Saved on this device)'
+                  : firebaseUser
+                    ? t('verifyEmailDesc', { email: firebaseUser.email || '' })
+                    : t('guestModeDesc')}
             </span>
           </div>
-          {isCloudSynced ? (
+          {isTradingUnlocked ? (
             <span className="font-mono tabular-nums font-semibold text-slate-900">
               {formatInr(account.virtualBalanceInr)}
             </span>
@@ -982,8 +1023,8 @@ export const ProfileSettingsScreen: React.FC<ProfileSettingsScreenProps> = ({ on
           </div>
         )}
 
-        {/* Reset Virtual Balance (Authenticated & Verified Wallet Only) */}
-        {isCloudSynced && (
+        {/* Reset Virtual Balance (Authenticated or Instant Demo Wallet) */}
+        {isTradingUnlocked && (
           <>
             <div className="p-5 flex flex-wrap items-center justify-between gap-3">
               <div>

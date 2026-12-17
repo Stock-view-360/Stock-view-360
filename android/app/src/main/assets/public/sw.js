@@ -67,19 +67,20 @@ if (!self.define) {
     });
   };
 }
-define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
+define(['./workbox-7b16fee0'], (function (workbox) { 'use strict';
 
-  self.skipWaiting();
-  workbox.clientsClaim();
+  self.addEventListener('message', event => {
+    if (event.data && event.data.type === 'SKIP_WAITING') {
+      self.skipWaiting();
+    }
+  });
+
   /**
    * The precacheAndRoute() method efficiently caches and responds to
    * requests for URLs in the manifest.
    * See https://goo.gl/S9QRab
    */
   workbox.precacheAndRoute([{
-    "url": "registerSW.js",
-    "revision": "1872c500de691dce40960bb85481de07"
-  }, {
     "url": "pwa-maskable-512x512.png",
     "revision": "49cf9bf148985ddffff847c683369503"
   }, {
@@ -90,7 +91,7 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "revision": "ac7a3ab6233b5cee71d2753a9be07e3c"
   }, {
     "url": "index.html",
-    "revision": "03a0994e97c96975e9ff6a2a27d94199"
+    "revision": "9d862b7016452b5dd2d8a7de61e3383e"
   }, {
     "url": "favicon.ico",
     "revision": "0030dc1c94e016f40806e3bd71aed223"
@@ -98,10 +99,10 @@ define(['./workbox-afac4cd2'], (function (workbox) { 'use strict';
     "url": "apple-touch-icon.png",
     "revision": "ce9652909a7181ec27b3b54f4450325f"
   }, {
-    "url": "assets/index-z8WGDapc.css",
+    "url": "assets/index-DHK1_a-d.css",
     "revision": null
   }, {
-    "url": "assets/index-Bc-kmzAF.js",
+    "url": "assets/index-Bh0fTGcI.js",
     "revision": null
   }, {
     "url": "assets/aistudio/9f0a77620676a186173903654163057ef2f3f079e72f14a457459957f20805c9_ade450b1.png",

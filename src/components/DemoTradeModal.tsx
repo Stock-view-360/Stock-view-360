@@ -60,8 +60,9 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
   const {
     authReady,
     firebaseUser,
-    isCloudSynced,
+    isTradingUnlocked,
     isSyncingCloud,
+    activateLocalDemoMode,
     account,
     positions,
     reservedBuyInr,
@@ -579,7 +580,7 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
               <div className="w-8 h-8 border-2 border-blue-600 border-t-transparent rounded-full animate-spin mx-auto" />
               <p className="text-xs font-semibold text-slate-600">{t('syncingWalletMsg')}</p>
             </div>
-          ) : !firebaseUser ? (
+          ) : !isTradingUnlocked && !firebaseUser ? (
             <div className="space-y-4">
               <div className="p-3.5 rounded-xl border border-blue-200 bg-blue-50/70 flex items-start gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0">
@@ -592,6 +593,15 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                   </p>
                 </div>
               </div>
+
+              <button
+                type="button"
+                onClick={activateLocalDemoMode}
+                className="w-full min-h-[46px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-xs"
+              >
+                <ShieldCheck className="w-4 h-4" />
+                Start Instant Demo (₹10,00,000)
+              </button>
 
               {authTab !== 'forgot' && (
                 <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
@@ -881,7 +891,7 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                 {t('browseMarketsViewOnly')}
               </button>
             </div>
-          ) : !isCloudSynced ? (
+          ) : !isTradingUnlocked ? (
             <div className="space-y-4 text-center py-2">
               <div className="w-12 h-12 rounded-2xl bg-amber-50 text-amber-700 flex items-center justify-center mx-auto">
                 <Mail className="w-6 h-6" />
@@ -889,7 +899,7 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
               <div className="space-y-1.5">
                 <h4 className="text-base font-bold text-slate-900">{t('verifyEmailTitle')}</h4>
                 <p className="text-xs text-slate-600 leading-relaxed">
-                  {t('verifyRequiredTradeDesc', { email: firebaseUser.email || '' })}
+                  {t('verifyRequiredTradeDesc', { email: firebaseUser?.email || '' })}
                 </p>
               </div>
 
@@ -906,6 +916,14 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
               )}
 
               <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={activateLocalDemoMode}
+                  className="w-full min-h-[46px] rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs sm:text-sm font-extrabold inline-flex items-center justify-center gap-2"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  Start Instant Demo (₹10,00,000)
+                </button>
                 <button
                   type="button"
                   disabled={authBusy}

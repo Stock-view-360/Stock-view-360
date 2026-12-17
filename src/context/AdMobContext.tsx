@@ -36,8 +36,11 @@ export const AdMobProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   useEffect(() => {
     const unsubscribe = adMobService.subscribe(setReadiness);
-    void adMobService.initialize();
+    const initTimer = setTimeout(() => {
+      void adMobService.initialize();
+    }, 400);
     return () => {
+      clearTimeout(initTimer);
       unsubscribe();
       void adMobService.removeBanner();
     };
