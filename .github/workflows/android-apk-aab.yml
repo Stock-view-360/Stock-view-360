@@ -61,22 +61,24 @@ jobs:
           S_ALIAS=$([ -n "$(printf '%s' "$SECRET_KEY_ALIAS" | tr -d '[:space:]')" ] && echo "SET" || echo "MISSING")
           S_KPASS=$([ -n "$SECRET_KEY_PASS" ] && echo "SET" || echo "MISSING")
 
-          if [ "$S_B64" = "SET" ] && [ "$S_PASS" = "SET" ] && [ "$S_ALIAS" = "SET" ]; then
+          CLEAN_STORE_PASS=$(printf '%s' "${SECRET_STORE_PASS:-$SECRET_KEY_PASS}" | tr -d '\r\n')
+          CLEAN_KEY_PASS=$(printf '%s' "${SECRET_KEY_PASS:-$SECRET_STORE_PASS}" | tr -d '\r\n')
+
+          if [ "$S_B64" = "SET" ] && [ -n "$CLEAN_STORE_PASS" ] && [ "$S_ALIAS" = "SET" ]; then
             CLEAN_ALIAS=$(printf '%s' "$SECRET_KEY_ALIAS" | tr -d '[:space:]')
-            CLEAN_KEY_PASS="${SECRET_KEY_PASS:-$SECRET_STORE_PASS}"
 
             if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > android/app/release-keystore.jks; then
               echo "::error::ANDROID_KEYSTORE_BASE64 could not be decoded. Re-copy Secret 4 from MOBILE_SECRETS_COPY_HELPER.html."
               exit 1
             fi
 
-            if ! keytool -list -keystore android/app/release-keystore.jks -alias "$CLEAN_ALIAS" -storepass "$SECRET_STORE_PASS" >/dev/null 2>&1; then
-              echo "::error::Keystore alias or password mismatch! Check ANDROID_KEY_ALIAS ($CLEAN_ALIAS) and ANDROID_KEYSTORE_PASSWORD in GitHub Secrets."
+            if ! keytool -list -keystore android/app/release-keystore.jks -alias "$CLEAN_ALIAS" -storepass "$CLEAN_STORE_PASS" >/dev/null 2>&1; then
+              echo "::error::Keystore alias or password mismatch! Check ANDROID_KEY_ALIAS ($CLEAN_ALIAS) and ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_PASSWORD in GitHub Secrets."
               exit 1
             fi
 
             echo "ANDROID_KEYSTORE_PATH=release-keystore.jks" >> "$GITHUB_ENV"
-            echo "RESOLVED_KEYSTORE_PASSWORD=$SECRET_STORE_PASS" >> "$GITHUB_ENV"
+            echo "RESOLVED_KEYSTORE_PASSWORD=$CLEAN_STORE_PASS" >> "$GITHUB_ENV"
             echo "RESOLVED_KEY_ALIAS=$CLEAN_ALIAS" >> "$GITHUB_ENV"
             echo "RESOLVED_KEY_PASSWORD=$CLEAN_KEY_PASS" >> "$GITHUB_ENV"
             echo "SIGNING_MODE=PRODUCTION" >> "$GITHUB_ENV"
