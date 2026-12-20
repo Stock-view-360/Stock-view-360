@@ -19,6 +19,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  RotateCw,
   Ruler,
   SlidersHorizontal,
   Square,
@@ -160,6 +161,72 @@ function clamp(v: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, v));
 }
 
+const DEFAULT_TF_MS: Record<ChartTimeframe, number> = {
+  '1m': 60_000,
+  '5m': 5 * 60_000,
+  '15m': 15 * 60_000,
+  '1h': 60 * 60_000,
+  '1D': 86_400_000,
+  '1W': 7 * 86_400_000,
+  '1M': 30 * 86_400_000,
+  '3M': 86_400_000,
+  '1Y': 7 * 86_400_000,
+};
+
+function getDefaultRightOffset(zoomBars: number): number {
+  return Math.min(20, Math.max(8, Math.round(zoomBars * 0.24)));
+}
+
+function getMinPanBars(zoomBars: number): number {
+  return -Math.max(24, Math.round(zoomBars * 0.85));
+}
+
+function estimateBarStepMs(pts: ChartPoint[], timeframe: ChartTimeframe): number {
+  const N = pts.length;
+  if (N >= 2) {
+    const start = Math.max(1, N - 12);
+    const deltas: number[] = [];
+    for (let i = start; i < N; i++) {
+      const d = pts[i].timestamp - pts[i - 1].timestamp;
+      if (Number.isFinite(d) && d > 0) deltas.push(d);
+    }
+    if (deltas.length > 0) {
+      deltas.sort((a, b) => a - b);
+      const median = deltas[Math.floor(deltas.length / 2)];
+      if (median > 0) return median;
+    }
+  }
+  return DEFAULT_TF_MS[timeframe] || 60_000;
+}
+
+function formatProjectedTimeLabel(
+  tsMs: number,
+  timeframe: ChartTimeframe,
+  marketId: MarketId
+): string {
+  const d = new Date(tsMs);
+  const isIntraday = ['1m', '5m', '15m', '1h'].includes(timeframe);
+  const timeZone =
+    marketId === 'india' ? 'Asia/Kolkata' : marketId === 'us' ? 'America/New_York' : 'UTC';
+  const locale = marketId === 'us' ? 'en-US' : 'en-IN';
+  if (isIntraday) {
+    const dayPart = d.toLocaleDateString(locale, { day: '2-digit', month: 'short', timeZone });
+    const timePart = d.toLocaleTimeString(locale, {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone,
+    });
+    return `${dayPart} ${timePart}`;
+  }
+  return d.toLocaleDateString(locale, {
+    day: '2-digit',
+    month: 'short',
+    year: timeframe === '1M' || timeframe === '1W' || timeframe === '1Y' ? '2-digit' : undefined,
+    timeZone,
+  });
+}
+
 export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   marketId,
   symbol,
@@ -248,7 +315,12 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   // Data state
   const [chartData, setChartData] = useState<ChartFeedResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [isLandscapeLocked, setIsLandscapeLocked] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const loadingOlderRef = useRef(false);
+  const hasMoreHistoryRef = useRef(true);
+  const maybeLoadOlderRef = useRef<() => void>(() => {});
 
   // Canvas logical pixel size
   const [containerSize, setContainerSize] = useState<{ width: number; height: number }>({
@@ -355,6 +427,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     zoomBars: number;
     panBars: number;
     hoverIdx: number | null;
+    hoverRawBarIdx: number | null;
     hoverY: number | null;
     wheelHintActive: boolean;
     autoScaleY: boolean;
@@ -365,8 +438,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     dragTpChart: number | null;
   }>({
     zoomBars: compact ? 60 : 88,
-    panBars: 0,
+    panBars: -getDefaultRightOffset(compact ? 60 : 88),
     hoverIdx: null,
+    hoverRawBarIdx: null,
     hoverY: null,
     wheelHintActive: false,
     autoScaleY: true,
@@ -440,7 +514,14 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isFullscreen, pendingDrawPt, activeTool, selectedDrawingId]);
 
-  const toggleFullscreen = () => {
+  const toggleFullscreen = async () => {
+    const orientation =
+      typeof screen !== 'undefined'
+        ? (screen.orientation as ScreenOrientation & {
+            lock?: (mode: string) => Promise<void>;
+            unlock?: () => void;
+          })
+        : undefined;
     if (!isFullscreen) {
       setIsFullscreen(true);
       setShowMobileTools(true);
@@ -449,10 +530,95 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         setShowRSI(true);
         setShowMACD(true);
       }
+      try {
+        const docEl = document.documentElement as HTMLElement & {
+          requestFullscreen?: () => Promise<void>;
+          webkitRequestFullscreen?: () => Promise<void>;
+        };
+        if (!document.fullscreenElement) {
+          if (typeof docEl.requestFullscreen === 'function') {
+            await docEl.requestFullscreen();
+          } else if (typeof docEl.webkitRequestFullscreen === 'function') {
+            await docEl.webkitRequestFullscreen();
+          }
+        }
+      } catch {
+        // Android WebView or iOS gracefully uses fixed 100dvh portal fullscreen
+      }
+      try {
+        orientation?.unlock?.();
+      } catch {
+        // Ignore unsupported orientation API
+      }
     } else {
       setIsFullscreen(false);
+      setIsLandscapeLocked(false);
+      try {
+        orientation?.unlock?.();
+      } catch {
+        // Ignore unsupported orientation API
+      }
+      try {
+        const doc = document as Document & {
+          exitFullscreen?: () => Promise<void>;
+          webkitExitFullscreen?: () => Promise<void>;
+        };
+        if (document.fullscreenElement) {
+          if (typeof doc.exitFullscreen === 'function') {
+            await doc.exitFullscreen();
+          } else if (typeof doc.webkitExitFullscreen === 'function') {
+            await doc.webkitExitFullscreen();
+          }
+        }
+      } catch {
+        // Ignore if not in native fullscreen
+      }
     }
   };
+
+  const toggleLandscapeRotation = async () => {
+    const orientation =
+      typeof screen !== 'undefined'
+        ? (screen.orientation as ScreenOrientation & {
+            lock?: (mode: string) => Promise<void>;
+            unlock?: () => void;
+          })
+        : undefined;
+    if (!isLandscapeLocked) {
+      try {
+        if (typeof orientation?.lock === 'function') {
+          await orientation.lock('landscape');
+          setIsLandscapeLocked(true);
+          return;
+        }
+      } catch {
+        // Fallback hint below when browser/WebView rejects programmatic lock
+      }
+      setChartToast({
+        ok: true,
+        message: 'Auto-rotation ON — rotate your phone sideways for landscape chart',
+      });
+    } else {
+      try {
+        orientation?.unlock?.();
+      } catch {
+        // Ignore
+      }
+      setIsLandscapeLocked(false);
+    }
+  };
+
+  useEffect(() => {
+    const onOrientationOrFsChange = () => {
+      scheduleDrawRef.current();
+    };
+    window.addEventListener('orientationchange', onOrientationOrFsChange);
+    document.addEventListener('fullscreenchange', onOrientationOrFsChange);
+    return () => {
+      window.removeEventListener('orientationchange', onOrientationOrFsChange);
+      document.removeEventListener('fullscreenchange', onOrientationOrFsChange);
+    };
+  }, []);
 
   // Load candlestick history from verified backend API
   const loadChart = useCallback(
@@ -499,18 +665,39 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             )
           : [];
         const normalized: ChartFeedResponse = { ...data, points: validPoints };
-        setChartData(normalized);
+        hasMoreHistoryRef.current =
+          normalized.hasMore !== false && validPoints.length >= 20 && normalized.dataSource === 'live';
+
+        if (silent) {
+          // Preserve any older history already paginated by the user when silent polling refreshes latest candles
+          setChartData((prev) => {
+            if (!prev || prev.symbol !== normalized.symbol || prev.timeframe !== normalized.timeframe) {
+              return normalized;
+            }
+            if (prev.points.length === 0 || validPoints.length === 0) return normalized;
+            const byTs = new Map<number, ChartPoint>();
+            for (const pt of prev.points) byTs.set(pt.timestamp, pt);
+            for (const pt of validPoints) byTs.set(pt.timestamp, pt);
+            const merged = Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
+            return { ...normalized, points: merged, hasMore: prev.hasMore ?? normalized.hasMore };
+          });
+        } else {
+          setChartData(normalized);
+        }
+
         if (normalized.apiError || validPoints.length === 0) {
           setError(normalized.apiError || t('noChartData'));
         }
         if (!silent) {
           viewRef.current.hoverIdx = null;
+          viewRef.current.hoverRawBarIdx = null;
           viewRef.current.hoverY = null;
-          viewRef.current.panBars = 0;
           setAutoScaleY(true);
           viewRef.current.autoScaleY = true;
           const defaultBars = isFullscreenRef.current ? 75 : compact ? 55 : 85;
-          viewRef.current.zoomBars = Math.min(Math.max(validPoints.length, 12), defaultBars);
+          const nextZoom = Math.min(Math.max(validPoints.length, 12), defaultBars);
+          viewRef.current.zoomBars = nextZoom;
+          viewRef.current.panBars = -getDefaultRightOffset(nextZoom);
         }
       } catch (err) {
         if (!silent) {
@@ -522,6 +709,97 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     },
     [marketId, symbol, timeframe, currency, t, compact]
   );
+
+  // Auto-load older candlestick history when scrolling left toward the beginning
+  const loadOlderHistory = useCallback(async () => {
+    if (loadingOlderRef.current || !hasMoreHistoryRef.current) return;
+    const currentPoints = renderParamsRef.current.points;
+    if (currentPoints.length < 5) return;
+    const oldestTs = currentPoints[0].timestamp;
+    if (!Number.isFinite(oldestTs) || oldestTs <= 0) return;
+
+    loadingOlderRef.current = true;
+    setLoadingOlder(true);
+    try {
+      let data: (ChartFeedResponse & { error?: unknown }) | null = null;
+      if (hasConfiguredBackend()) {
+        try {
+          const res = await fetch(
+            apiUrl(
+              `/api/chart/${marketId}/${encodeURIComponent(symbol)}?range=${timeframe}&currency=${currency}&before=${Math.floor(oldestTs)}`
+            )
+          );
+          const text = await res.text();
+          if (text) {
+            try {
+              data = JSON.parse(text) as ChartFeedResponse & { error?: unknown };
+            } catch {
+              data = null;
+            }
+          }
+          if (!res.ok || !data || !Array.isArray(data.points)) {
+            data = null;
+          }
+        } catch {
+          data = null;
+        }
+      }
+      if (!data) {
+        data = await getFallbackChart(marketId, symbol, timeframe, currency, oldestTs);
+      }
+      const olderPoints = Array.isArray(data.points)
+        ? data.points.filter(
+            (p) =>
+              p &&
+              p.timestamp < oldestTs &&
+              typeof p.close === 'number' &&
+              Number.isFinite(p.close) &&
+              typeof p.high === 'number' &&
+              Number.isFinite(p.high) &&
+              typeof p.low === 'number' &&
+              Number.isFinite(p.low) &&
+              typeof p.open === 'number' &&
+              Number.isFinite(p.open)
+          )
+        : [];
+
+      if (olderPoints.length === 0) {
+        hasMoreHistoryRef.current = false;
+      } else {
+        setChartData((prev) => {
+          if (!prev || prev.symbol !== symbol || prev.timeframe !== timeframe) return prev;
+          const byTs = new Map<number, ChartPoint>();
+          for (const pt of olderPoints) byTs.set(pt.timestamp, pt);
+          for (const pt of prev.points) byTs.set(pt.timestamp, pt);
+          const merged = Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
+          return {
+            ...prev,
+            hasVolume: prev.hasVolume || olderPoints.some((pt) => typeof pt.volume === 'number' && pt.volume > 0),
+            hasMore: data?.hasMore !== false,
+            points: merged,
+          };
+        });
+        if (data.hasMore === false) {
+          hasMoreHistoryRef.current = false;
+        }
+      }
+    } catch {
+      // Keep current candles untouched on pagination failure
+    } finally {
+      loadingOlderRef.current = false;
+      setLoadingOlder(false);
+    }
+  }, [marketId, symbol, timeframe, currency]);
+
+  maybeLoadOlderRef.current = () => {
+    if (loadingOlderRef.current || !hasMoreHistoryRef.current) return;
+    const N = renderParamsRef.current.points.length;
+    if (N < 15) return;
+    const maxPan = Math.max(0, N - viewRef.current.zoomBars);
+    if (viewRef.current.panBars >= maxPan - 16) {
+      void loadOlderHistory();
+    }
+  };
 
   useEffect(() => {
     void loadChart(false);
@@ -677,15 +955,16 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   const plotW = Math.max(150, containerSize.width - padLeft - axisRightW);
   const totalChartH = Math.max(160, effectiveHeight - padTop - xAxisH);
 
-  // Allocate vertical pane rects
+  // Allocate vertical pane rects (auto-compact sub-panes in short mobile landscape so candles stay tall & legible)
   const paneRects = useMemo(() => {
-    const volW = showVolume ? 0.14 : 0;
-    const rsiW = showRSI ? 0.16 : 0;
-    const macdW = showMACD ? 0.16 : 0;
-    const mainW = Math.max(0.46, 1 - volW - rsiW - macdW);
+    const isShortLandscape = isFullscreen && containerSize.height < 460;
+    const volW = showVolume ? (isShortLandscape ? 0.14 : 0.15) : 0;
+    const rsiW = showRSI ? (isShortLandscape ? 0.12 : 0.16) : 0;
+    const macdW = showMACD ? (isShortLandscape ? 0.12 : 0.16) : 0;
+    const mainW = Math.max(isShortLandscape ? 0.62 : 0.46, 1 - volW - rsiW - macdW);
     const sum = mainW + volW + rsiW + macdW;
 
-    const gap = 8;
+    const gap = isShortLandscape ? 5 : 8;
     const totalGaps = extraPaneCount * gap;
     const usableH = Math.max(120, totalChartH - totalGaps);
     let cursorY = padTop;
@@ -715,7 +994,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     }
 
     return { main, vol, rsi, macd };
-  }, [totalChartH, extraPaneCount, showVolume, showRSI, showMACD]);
+  }, [totalChartH, extraPaneCount, showVolume, showRSI, showMACD, isFullscreen, containerSize.height]);
 
   // Open draft trade lines on chart (either at tapped crosshair price or current LTP)
   const openDraftTradeAtPrice = useCallback(
@@ -759,6 +1038,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   const renderParamsRef = useRef({
     points,
     displayPoints,
+    timeframe,
+    marketId,
     indicators,
     hasAnyVolume,
     chartStyle,
@@ -800,6 +1081,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   renderParamsRef.current = {
     points,
     displayPoints,
+    timeframe,
+    marketId,
     indicators,
     hasAnyVolume,
     chartStyle,
@@ -925,11 +1208,12 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     ctx.fillStyle = theme.bg;
     ctx.fillRect(0, 0, W, H);
 
-    // Viewport bar indices
-    const minBars = Math.min(8, N);
+    // Viewport bar indices (negative panBars opens future projection space past the latest candle)
+    const minBars = Math.min(6, N);
     const zoomBars = clamp(viewRef.current.zoomBars, minBars, N);
     const maxPan = Math.max(0, N - zoomBars);
-    const panBars = clamp(viewRef.current.panBars, 0, maxPan);
+    const minPan = getMinPanBars(zoomBars);
+    const panBars = clamp(viewRef.current.panBars, minPan, maxPan);
     viewRef.current.zoomBars = zoomBars;
     viewRef.current.panBars = panBars;
 
@@ -937,6 +1221,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     const leftIdx = rightIdx - zoomBars;
     const firstVis = Math.max(0, Math.floor(leftIdx));
     const lastVis = Math.min(N - 1, Math.ceil(rightIdx) - 1);
+    const barStepMs = estimateBarStepMs(rawPts, p.timeframe);
     const stepW = p.plotW / zoomBars;
     const candleW = Math.max(2, Math.min(18, stepW * 0.68));
     const getBarX = (idx: number) => p.padLeft + (idx + 0.5 - leftIdx) * stepW;
@@ -1033,32 +1318,61 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     ctx.lineTo(W, Math.round(xAxisTop) + 0.5);
     ctx.stroke();
 
-    // Vertical Time Gridlines & X-Axis Labels
-    const visibleSpanCount = Math.max(1, lastVis - firstVis + 1);
+    // Vertical Time Gridlines & X-Axis Labels (including projected FUTURE timestamps past the latest candle)
+    const visibleSpanCount = Math.max(1, Math.ceil(rightIdx) - Math.floor(leftIdx));
     const tickTarget = W < 480 ? 4 : 6;
     ctx.font = '500 10px "JetBrains Mono", ui-monospace, monospace';
     ctx.textBaseline = 'middle';
 
     const drawnTickIdxs = new Set<number>();
+    const startTickBar = Math.floor(leftIdx);
+    const endTickBar = Math.ceil(rightIdx) - 1;
     for (let k = 0; k < tickTarget; k++) {
       const idx =
-        visibleSpanCount === 1
-          ? firstVis
-          : Math.round(firstVis + (k / (tickTarget - 1)) * (lastVis - firstVis));
-      if (drawnTickIdxs.has(idx) || idx < 0 || idx >= N) continue;
+        visibleSpanCount <= 1
+          ? startTickBar
+          : Math.round(startTickBar + (k / (tickTarget - 1)) * (endTickBar - startTickBar));
+      if (drawnTickIdxs.has(idx) || idx < 0) continue;
       drawnTickIdxs.add(idx);
       const tx = getBarX(idx);
-      if (tx < p.padLeft + 14 || tx > plotRight - 14) continue;
+      if (tx < p.padLeft + 18 || tx > plotRight - 18) continue;
 
+      const isFutureBar = idx >= N;
+      ctx.save();
       ctx.strokeStyle = theme.gridLine;
+      if (isFutureBar) ctx.setLineDash([2, 3]);
       ctx.beginPath();
       ctx.moveTo(Math.round(tx) + 0.5, p.padTop);
       ctx.lineTo(Math.round(tx) + 0.5, xAxisTop);
       ctx.stroke();
+      ctx.restore();
 
-      ctx.fillStyle = theme.axisText;
+      const lblText = isFutureBar
+        ? formatProjectedTimeLabel(
+            rawPts[N - 1].timestamp + (idx - (N - 1)) * barStepMs,
+            p.timeframe,
+            p.marketId
+          )
+        : rawPts[idx].label;
+      ctx.fillStyle = isFutureBar ? (p.darkTerminal ? '#64748B' : '#94A3B8') : theme.axisText;
       ctx.textAlign = 'center';
-      ctx.fillText(rawPts[idx].label, tx, H - p.xAxisH / 2 + 1);
+      ctx.fillText(lblText, tx, H - p.xAxisH / 2 + 1);
+    }
+
+    // Subtle vertical separator marking the current live candle edge vs open future planning space
+    if (panBars < -0.5) {
+      const nowEdgeX = getBarX(N - 1) + stepW * 0.5;
+      if (nowEdgeX > p.padLeft + 6 && nowEdgeX < plotRight - 6) {
+        ctx.save();
+        ctx.strokeStyle = p.darkTerminal ? 'rgba(56, 189, 248, 0.28)' : 'rgba(37, 99, 235, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.setLineDash([3, 4]);
+        ctx.beginPath();
+        ctx.moveTo(Math.round(nowEdgeX) + 0.5, p.padTop);
+        ctx.lineTo(Math.round(nowEdgeX) + 0.5, xAxisTop);
+        ctx.stroke();
+        ctx.restore();
+      }
     }
 
     // Horizontal Price Gridlines & Right Y-Axis Ticks
@@ -1146,32 +1460,35 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     }
 
     // Price Action Rendering (Candles / Hollow / Heikin / OHLC Bars / Area)
-    const visFirstClose = pts[firstVis].close;
-    const visLastClose = pts[lastVis].close;
+    const hasVisibleBars = firstVis <= lastVis && firstVis >= 0 && lastVis < N;
+    const visFirstClose = hasVisibleBars ? pts[firstVis].close : pts[N - 1].close;
+    const visLastClose = hasVisibleBars ? pts[lastVis].close : pts[N - 1].close;
     const visIsUp = visLastClose >= visFirstClose;
 
     if (p.chartStyle === 'area') {
-      ctx.beginPath();
-      for (let i = firstVis; i <= lastVis; i++) {
-        const cx = getBarX(i);
-        const cy = getPriceY(pts[i].close);
-        if (i === firstVis) ctx.moveTo(cx, cy);
-        else ctx.lineTo(cx, cy);
-      }
-      ctx.strokeStyle = visIsUp ? BULL_COLOR : BEAR_COLOR;
-      ctx.lineWidth = 2.2;
-      ctx.lineJoin = 'round';
-      ctx.stroke();
+      if (hasVisibleBars) {
+        ctx.beginPath();
+        for (let i = firstVis; i <= lastVis; i++) {
+          const cx = getBarX(i);
+          const cy = getPriceY(pts[i].close);
+          if (i === firstVis) ctx.moveTo(cx, cy);
+          else ctx.lineTo(cx, cy);
+        }
+        ctx.strokeStyle = visIsUp ? BULL_COLOR : BEAR_COLOR;
+        ctx.lineWidth = 2.2;
+        ctx.lineJoin = 'round';
+        ctx.stroke();
 
-      const grad = ctx.createLinearGradient(0, p.paneRects.main.top, 0, p.paneRects.main.bottom);
-      const baseRgb = visIsUp ? '8,153,129' : '242,54,69';
-      grad.addColorStop(0, `rgba(${baseRgb},0.28)`);
-      grad.addColorStop(1, `rgba(${baseRgb},0.02)`);
-      ctx.lineTo(getBarX(lastVis), p.paneRects.main.bottom);
-      ctx.lineTo(getBarX(firstVis), p.paneRects.main.bottom);
-      ctx.closePath();
-      ctx.fillStyle = grad;
-      ctx.fill();
+        const grad = ctx.createLinearGradient(0, p.paneRects.main.top, 0, p.paneRects.main.bottom);
+        const baseRgb = visIsUp ? '8,153,129' : '242,54,69';
+        grad.addColorStop(0, `rgba(${baseRgb},0.28)`);
+        grad.addColorStop(1, `rgba(${baseRgb},0.02)`);
+        ctx.lineTo(getBarX(lastVis), p.paneRects.main.bottom);
+        ctx.lineTo(getBarX(firstVis), p.paneRects.main.bottom);
+        ctx.closePath();
+        ctx.fillStyle = grad;
+        ctx.fill();
+      }
     } else if (p.chartStyle === 'bars') {
       const tickHalf = Math.max(2, candleW * 0.45);
       for (let i = firstVis; i <= lastVis; i++) {
@@ -1903,8 +2220,17 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     const hoverY = viewRef.current.hoverY;
     let hoverPriceOut: number | null = null;
     if (hoverIdx !== null && hoverIdx >= 0 && hoverIdx < N) {
-      const cx = clamp(getBarX(hoverIdx), p.padLeft, plotRight);
-      const pt = rawPts[hoverIdx];
+      const activeBarIdx =
+        viewRef.current.hoverRawBarIdx !== null ? viewRef.current.hoverRawBarIdx : hoverIdx;
+      const cx = clamp(getBarX(activeBarIdx), p.padLeft, plotRight);
+      const isFutureHover = activeBarIdx >= N;
+      const crosshairLbl = isFutureHover
+        ? formatProjectedTimeLabel(
+            rawPts[N - 1].timestamp + (activeBarIdx - (N - 1)) * barStepMs,
+            p.timeframe,
+            p.marketId
+          )
+        : rawPts[hoverIdx].label;
 
       ctx.save();
       ctx.strokeStyle = theme.crosshair;
@@ -1962,8 +2288,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         });
       }
 
-      // Blue date pill on bottom X-axis
-      const lblW = Math.max(54, pt.label.length * 6.5 + 12);
+      // Blue date pill on bottom X-axis (shows projected date/time when hovering in future space)
+      const lblW = Math.max(58, crosshairLbl.length * 6.4 + 12);
       const lblX = clamp(cx - lblW / 2, p.padLeft, plotRight - lblW);
       ctx.fillStyle = '#2962FF';
       ctx.beginPath();
@@ -1973,15 +2299,20 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       ctx.font = '600 10px "JetBrains Mono", ui-monospace, monospace';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(pt.label, lblX + lblW / 2, H - p.xAxisH / 2 + 1);
+      ctx.fillText(crosshairLbl, lblX + lblW / 2, H - p.xAxisH / 2 + 1);
     }
 
     ctx.restore();
 
     // Update lightweight React HUD
     const inspectedIdx =
-      hoverIdx !== null && hoverIdx >= 0 && hoverIdx < N ? hoverIdx : lastVis;
-    const pannedBack = panBars > 1.25;
+      hoverIdx !== null && hoverIdx >= 0 && hoverIdx < N
+        ? hoverIdx
+        : hasVisibleBars
+          ? lastVis
+          : N - 1;
+    const defaultOffset = getDefaultRightOffset(zoomBars);
+    const pannedBack = panBars > 2 || panBars < -defaultOffset - 12;
     setHudState((prev) => {
       if (
         prev.inspectedIdx === inspectedIdx &&
@@ -2006,6 +2337,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     });
   }, [mapPriceToY, mapYToPrice]);
 
+  const scheduleDrawRef = useRef<() => void>(() => {});
+
   const scheduleDraw = useCallback(() => {
     if (drawRafRef.current !== null) return;
     drawRafRef.current = requestAnimationFrame(() => {
@@ -2013,6 +2346,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       drawFrame();
     });
   }, [drawFrame]);
+  scheduleDrawRef.current = scheduleDraw;
 
   // Redraw whenever visual state updates
   useEffect(() => {
@@ -2071,16 +2405,19 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
         const N = renderParamsRef.current.points.length;
         const maxPan = Math.max(0, N - viewRef.current.zoomBars);
+        const minPan = getMinPanBars(viewRef.current.zoomBars);
         const nextPan = viewRef.current.panBars + vel * dt;
 
-        if (nextPan <= 0 || nextPan >= maxPan) {
-          viewRef.current.panBars = clamp(nextPan, 0, maxPan);
+        if (nextPan <= minPan || nextPan >= maxPan) {
+          viewRef.current.panBars = clamp(nextPan, minPan, maxPan);
           scheduleDraw();
+          if (nextPan >= maxPan - 16) maybeLoadOlderRef.current();
           inertiaRafRef.current = null;
           return;
         }
 
         viewRef.current.panBars = nextPan;
+        if (nextPan >= maxPan - 16) maybeLoadOlderRef.current();
         scheduleDraw();
 
         vel *= Math.pow(0.93, dt / 16);
@@ -2103,18 +2440,29 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       const p = renderParamsRef.current;
       const N = p.points.length;
       if (!canvas || N === 0) {
-        return { idx: null, y: null, relX: 0, relY: 0, price: null, onYAxis: false, onXAxis: false };
+        return {
+          idx: null,
+          rawBarIdx: null,
+          y: null,
+          relX: 0,
+          relY: 0,
+          price: null,
+          onYAxis: false,
+          onXAxis: false,
+        };
       }
       const rect = canvas.getBoundingClientRect();
       const rawX = clientX - rect.left;
       const relX = rawX - p.padLeft;
       const relY = clientY - rect.top;
-      const zoomBars = clamp(viewRef.current.zoomBars, Math.min(8, N), N);
+      const zoomBars = clamp(viewRef.current.zoomBars, Math.min(6, N), N);
       const maxPan = Math.max(0, N - zoomBars);
-      const panBars = clamp(viewRef.current.panBars, 0, maxPan);
+      const minPan = getMinPanBars(zoomBars);
+      const panBars = clamp(viewRef.current.panBars, minPan, maxPan);
       const leftIdx = N - panBars - zoomBars;
       const stepW = p.plotW / zoomBars;
-      const idx = clamp(Math.floor(leftIdx + relX / stepW), 0, N - 1);
+      const rawBarIdx = Math.floor(leftIdx + relX / stepW);
+      const idx = clamp(rawBarIdx, 0, N - 1);
 
       const logMode = viewRef.current.logScale && viewRef.current.manualMin > 0;
       const price = mapYToPrice(
@@ -2128,7 +2476,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       const onYAxis = rawX >= p.padLeft + p.plotW && relY <= p.height - p.xAxisH;
       const onXAxis = relY >= p.height - p.xAxisH && rawX <= p.padLeft + p.plotW;
 
-      return { idx, y: relY, relX, rawX, price, onYAxis, onXAxis };
+      return { idx, rawBarIdx, y: relY, relX, rawX, price, onYAxis, onXAxis };
     },
     [mapYToPrice]
   );
@@ -2294,9 +2642,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   // Button Zoom & Reset Controls
   const handleZoomIn = () => {
     const N = points.length;
-    if (N <= 8) return;
+    if (N <= 6) return;
     stopInertia();
-    viewRef.current.zoomBars = Math.max(Math.min(8, N), viewRef.current.zoomBars * 0.72);
+    viewRef.current.zoomBars = Math.max(Math.min(6, N), viewRef.current.zoomBars * 0.72);
     scheduleDraw();
   };
 
@@ -2311,18 +2659,20 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   const handleResetZoom = () => {
     stopInertia();
     const N = points.length;
-    viewRef.current.panBars = 0;
     viewRef.current.hoverIdx = null;
+    viewRef.current.hoverRawBarIdx = null;
     viewRef.current.hoverY = null;
     setAutoScaleY(true);
     viewRef.current.autoScaleY = true;
-    viewRef.current.zoomBars = Math.min(Math.max(N, 12), isFullscreen ? 75 : compact ? 55 : 85);
+    const nextZoom = Math.min(Math.max(N, 12), isFullscreen ? 75 : compact ? 55 : 85);
+    viewRef.current.zoomBars = nextZoom;
+    viewRef.current.panBars = -getDefaultRightOffset(nextZoom);
     scheduleDraw();
   };
 
   const handleJumpToLatest = () => {
     stopInertia();
-    viewRef.current.panBars = 0;
+    viewRef.current.panBars = -getDefaultRightOffset(viewRef.current.zoomBars);
     scheduleDraw();
   };
 
@@ -2371,13 +2721,20 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     const hit = hitTestCanvas(clientX, clientY);
     if (hit.idx === null || hit.price === null || p.points.length === 0) return false;
 
+    const rawIdx = hit.rawBarIdx;
+    const isFutureDraw = rawIdx >= p.points.length;
     const rawPt = p.points[hit.idx];
-    const snappedPrice = act.magnetEnabled
-      ? snapPriceToCandleOHLC(hit.idx, hit.price, p.points)
-      : hit.price;
+    const futureTs = isFutureDraw
+      ? p.points[p.points.length - 1].timestamp +
+        (rawIdx - (p.points.length - 1)) * estimateBarStepMs(p.points, p.timeframe)
+      : rawPt.timestamp;
+    const snappedPrice =
+      !isFutureDraw && act.magnetEnabled
+        ? snapPriceToCandleOHLC(hit.idx, hit.price, p.points)
+        : hit.price;
     const newPt: ChartDrawingPoint = {
-      timestamp: rawPt.timestamp,
-      barIdxFallback: hit.idx,
+      timestamp: futureTs,
+      barIdxFallback: rawIdx,
       price: snappedPrice,
     };
 
@@ -2429,8 +2786,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     const px = clientX - rect.left;
     const py = clientY - rect.top;
 
-    const zoomBars = clamp(viewRef.current.zoomBars, Math.min(8, p.points.length), p.points.length);
-    const panBars = clamp(viewRef.current.panBars, 0, Math.max(0, p.points.length - zoomBars));
+    const zoomBars = clamp(viewRef.current.zoomBars, Math.min(6, p.points.length), p.points.length);
+    const minPan = getMinPanBars(zoomBars);
+    const panBars = clamp(viewRef.current.panBars, minPan, Math.max(0, p.points.length - zoomBars));
     const leftIdx = p.points.length - panBars - zoomBars;
     const stepW = p.plotW / zoomBars;
     const getX = (idx: number) => p.padLeft + (idx + 0.5 - leftIdx) * stepW;
@@ -2495,6 +2853,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     let pinchStartDist = 1;
     let pinchStartZoom = 60;
     let pinchAnchorIdx = 0;
+    let pinchStartMidY = 0;
+    let pinchStartManualMin = 0;
+    let pinchStartManualMax = 0;
 
     const clearLongPress = () => {
       if (longPressTimer !== null) {
@@ -2548,9 +2909,12 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       const rect = canvas.getBoundingClientRect();
       pinchStartDist = Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
       const midRelX = clamp((t1.clientX + t2.clientX) / 2 - rect.left - p.padLeft, 0, p.plotW);
+      pinchStartMidY = (t1.clientY + t2.clientY) / 2;
+      pinchStartManualMin = viewRef.current.manualMin;
+      pinchStartManualMax = viewRef.current.manualMax;
       const ratio = p.plotW > 0 ? midRelX / p.plotW : 0.5;
-      pinchStartZoom = clamp(viewRef.current.zoomBars, Math.min(8, N), N);
-      const currPan = clamp(viewRef.current.panBars, 0, Math.max(0, N - pinchStartZoom));
+      pinchStartZoom = clamp(viewRef.current.zoomBars, Math.min(6, N), N);
+      const currPan = clamp(viewRef.current.panBars, getMinPanBars(pinchStartZoom), Math.max(0, N - pinchStartZoom));
       pinchAnchorIdx = N - currPan - pinchStartZoom + ratio * pinchStartZoom;
     };
 
@@ -2617,6 +2981,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           mode = 'crosshair';
           e.preventDefault();
           viewRef.current.hoverIdx = hit.idx;
+          viewRef.current.hoverRawBarIdx = hit.rawBarIdx;
           viewRef.current.hoverY = hit.y;
           scheduleDraw();
           return;
@@ -2632,6 +2997,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             }
             const h = hitTestCanvas(startX, startY);
             viewRef.current.hoverIdx = h.idx;
+            viewRef.current.hoverRawBarIdx = h.rawBarIdx;
             viewRef.current.hoverY = h.y;
             scheduleDraw();
           }
@@ -2655,18 +3021,35 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         const currDist = Math.max(12, Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY));
         const rect = canvas.getBoundingClientRect();
         const midRelX = clamp((t1.clientX + t2.clientX) / 2 - rect.left - p.padLeft, 0, p.plotW);
+        const midY = (t1.clientY + t2.clientY) / 2;
         const currRatio = p.plotW > 0 ? midRelX / p.plotW : 0.5;
 
-        const minBars = Math.min(8, N);
+        const minBars = Math.min(6, N);
         const nextZoom = clamp(pinchStartZoom * (pinchStartDist / currDist), minBars, N);
         const nextLeftIdx = pinchAnchorIdx - currRatio * nextZoom;
         const maxPan = Math.max(0, N - nextZoom);
-        const nextPan = clamp(N - (nextLeftIdx + nextZoom), 0, maxPan);
+        const minPan = getMinPanBars(nextZoom);
+        const nextPan = clamp(N - (nextLeftIdx + nextZoom), minPan, maxPan);
+
+        // Smooth 2D pinch pan vertically when fingers shift up/down together
+        const dyPinch = midY - pinchStartMidY;
+        if (Math.abs(dyPinch) > 10 && pinchStartManualMax > pinchStartManualMin) {
+          if (viewRef.current.autoScaleY) {
+            viewRef.current.autoScaleY = false;
+            actionsRef.current.setAutoScaleY(false);
+          }
+          const pSpan = pinchStartManualMax - pinchStartManualMin;
+          const pShift = (dyPinch / Math.max(1, p.paneRects.main.height)) * pSpan;
+          viewRef.current.manualMin = pinchStartManualMin + pShift;
+          viewRef.current.manualMax = pinchStartManualMax + pShift;
+        }
 
         viewRef.current.zoomBars = nextZoom;
         viewRef.current.panBars = nextPan;
         viewRef.current.hoverIdx = null;
+        viewRef.current.hoverRawBarIdx = null;
         viewRef.current.hoverY = null;
+        maybeLoadOlderRef.current();
         scheduleDraw();
         return;
       }
@@ -2726,6 +3109,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             if (isFullscreenRef.current || Math.abs(dx) >= Math.abs(dy) * 0.78) {
               mode = 'pan';
               viewRef.current.hoverIdx = null;
+              viewRef.current.hoverRawBarIdx = null;
               viewRef.current.hoverY = null;
             } else {
               mode = 'scroll-y';
@@ -2740,15 +3124,25 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           e.preventDefault();
           const stepW = p.plotW / Math.max(1, viewRef.current.zoomBars);
           const maxPan = Math.max(0, N - viewRef.current.zoomBars);
-          const nextPan = clamp(startPan + dx / stepW, 0, maxPan);
+          const minPan = getMinPanBars(viewRef.current.zoomBars);
+          const nextPan = clamp(startPan + dx / stepW, minPan, maxPan);
           viewRef.current.panBars = nextPan;
 
-          if (!viewRef.current.autoScaleY && isFullscreenRef.current) {
-            const pSpan = startManualMax - startManualMin;
-            const pShift = (dy / Math.max(1, p.paneRects.main.height)) * pSpan;
-            viewRef.current.manualMin = startManualMin + pShift;
-            viewRef.current.manualMax = startManualMax + pShift;
+          // Smooth TradingView-style vertical Up/Down pan directly on chart (no need to touch Y-axis first)
+          if (isFullscreenRef.current && startManualMax > startManualMin) {
+            if (viewRef.current.autoScaleY && Math.abs(dy) > 10) {
+              viewRef.current.autoScaleY = false;
+              actionsRef.current.setAutoScaleY(false);
+            }
+            if (!viewRef.current.autoScaleY) {
+              const pSpan = startManualMax - startManualMin;
+              const pShift = (dy / Math.max(1, p.paneRects.main.height)) * pSpan;
+              viewRef.current.manualMin = startManualMin + pShift;
+              viewRef.current.manualMax = startManualMax + pShift;
+            }
           }
+
+          if (nextPan >= maxPan - 16) maybeLoadOlderRef.current();
 
           const now = performance.now();
           velocitySamples.push({ t: now, x: touch.clientX });
@@ -2758,6 +3152,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           e.preventDefault();
           const h = hitTestCanvas(touch.clientX, touch.clientY);
           viewRef.current.hoverIdx = h.idx;
+          viewRef.current.hoverRawBarIdx = h.rawBarIdx;
           viewRef.current.hoverY = h.y;
           scheduleDraw();
         }
@@ -2832,22 +3227,26 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
             if (now - lastTapTime < 280 && lastTapZone === 'plot') {
               lastTapTime = 0;
-              viewRef.current.panBars = 0;
+              const nextZoom = Math.min(Math.max(N, 12), isFullscreenRef.current ? 75 : 70);
+              viewRef.current.zoomBars = nextZoom;
+              viewRef.current.panBars = -getDefaultRightOffset(nextZoom);
               viewRef.current.hoverIdx = null;
+              viewRef.current.hoverRawBarIdx = null;
               viewRef.current.hoverY = null;
               actionsRef.current.setAutoScaleY(true);
               viewRef.current.autoScaleY = true;
-              viewRef.current.zoomBars = Math.min(Math.max(N, 12), isFullscreenRef.current ? 75 : 70);
               scheduleDraw();
             } else {
               lastTapTime = now;
               lastTapZone = 'plot';
               const h = hitTestCanvas(startX, startY);
-              if (viewRef.current.hoverIdx === h.idx) {
+              if (viewRef.current.hoverRawBarIdx === h.rawBarIdx && viewRef.current.hoverIdx === h.idx) {
                 viewRef.current.hoverIdx = null;
+                viewRef.current.hoverRawBarIdx = null;
                 viewRef.current.hoverY = null;
               } else {
                 viewRef.current.hoverIdx = h.idx;
+                viewRef.current.hoverRawBarIdx = h.rawBarIdx;
                 viewRef.current.hoverY = h.y;
               }
               scheduleDraw();
@@ -2868,7 +3267,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         stopInertia();
         const stepW = p.plotW / Math.max(1, viewRef.current.zoomBars);
         const maxPan = Math.max(0, N - viewRef.current.zoomBars);
-        viewRef.current.panBars = clamp(viewRef.current.panBars - e.deltaX / stepW, 0, maxPan);
+        const minPan = getMinPanBars(viewRef.current.zoomBars);
+        viewRef.current.panBars = clamp(viewRef.current.panBars - e.deltaX / stepW, minPan, maxPan);
         scheduleDraw();
         return;
       }
@@ -2876,23 +3276,24 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       if (!isFullscreenRef.current && !e.ctrlKey && !e.metaKey && !viewRef.current.wheelHintActive) {
         return;
       }
-      if (N <= 8) return;
+      if (N <= 6) return;
       e.preventDefault();
       stopInertia();
 
       const rect = canvas.getBoundingClientRect();
       const relX = clamp(e.clientX - rect.left - p.padLeft, 0, p.plotW);
       const ratio = p.plotW > 0 ? relX / p.plotW : 0.5;
-      const currZoom = clamp(viewRef.current.zoomBars, Math.min(8, N), N);
-      const currPan = clamp(viewRef.current.panBars, 0, Math.max(0, N - currZoom));
+      const currZoom = clamp(viewRef.current.zoomBars, Math.min(6, N), N);
+      const currPan = clamp(viewRef.current.panBars, getMinPanBars(currZoom), Math.max(0, N - currZoom));
       const anchorIdx = N - currPan - currZoom + ratio * currZoom;
 
       const factor = e.deltaY < 0 ? 0.86 : 1.16;
-      const nextZoom = clamp(currZoom * factor, Math.min(8, N), N);
+      const nextZoom = clamp(currZoom * factor, Math.min(6, N), N);
       const nextLeft = anchorIdx - ratio * nextZoom;
       const maxPan = Math.max(0, N - nextZoom);
       viewRef.current.zoomBars = nextZoom;
-      viewRef.current.panBars = clamp(N - (nextLeft + nextZoom), 0, maxPan);
+      viewRef.current.panBars = clamp(N - (nextLeft + nextZoom), getMinPanBars(nextZoom), maxPan);
+      maybeLoadOlderRef.current();
       scheduleDraw();
     };
 
@@ -3099,13 +3500,22 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       if (md.moved && plotW > 0) {
         const stepW = plotW / Math.max(1, viewRef.current.zoomBars);
         const maxPan = Math.max(0, points.length - viewRef.current.zoomBars);
-        viewRef.current.panBars = clamp(md.startPan + dx / stepW, 0, maxPan);
-        if (!viewRef.current.autoScaleY) {
-          const pSpan = md.startManualMax - md.startManualMin;
-          const pShift = (dy / Math.max(1, paneRects.main.height)) * pSpan;
-          viewRef.current.manualMin = md.startManualMin + pShift;
-          viewRef.current.manualMax = md.startManualMax + pShift;
+        const minPan = getMinPanBars(viewRef.current.zoomBars);
+        const nextPan = clamp(md.startPan + dx / stepW, minPan, maxPan);
+        viewRef.current.panBars = nextPan;
+        if (md.startManualMax > md.startManualMin) {
+          if (viewRef.current.autoScaleY && Math.abs(dy) > 10) {
+            viewRef.current.autoScaleY = false;
+            setAutoScaleY(false);
+          }
+          if (!viewRef.current.autoScaleY) {
+            const pSpan = md.startManualMax - md.startManualMin;
+            const pShift = (dy / Math.max(1, paneRects.main.height)) * pSpan;
+            viewRef.current.manualMin = md.startManualMin + pShift;
+            viewRef.current.manualMax = md.startManualMax + pShift;
+          }
         }
+        if (nextPan >= maxPan - 16) maybeLoadOlderRef.current();
         const now = performance.now();
         md.samples.push({ t: now, x: e.clientX });
         md.samples = md.samples.filter((s) => now - s.t <= 95);
@@ -3114,6 +3524,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
     const hit = hitTestCanvas(e.clientX, e.clientY);
     viewRef.current.hoverIdx = hit.idx;
+    viewRef.current.hoverRawBarIdx = hit.rawBarIdx;
     viewRef.current.hoverY = hit.y;
     scheduleDraw();
   };
@@ -3154,6 +3565,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     mouseDragRef.current.dragKind = null;
     if (!crosshairLocked) {
       viewRef.current.hoverIdx = null;
+      viewRef.current.hoverRawBarIdx = null;
       viewRef.current.hoverY = null;
       scheduleDraw();
     }
@@ -3379,9 +3791,23 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
 
+          {isFullscreen && (
+            <button
+              type="button"
+              onClick={() => void toggleLandscapeRotation()}
+              title={isLandscapeLocked ? 'Auto Rotate' : 'Rotate Landscape'}
+              aria-label={isLandscapeLocked ? 'Auto Rotate' : 'Rotate Landscape'}
+              className={`min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center transition-colors ${
+                isLandscapeLocked ? palette.btnActive : palette.btnIdle
+              }`}
+            >
+              <RotateCw className="w-4 h-4" />
+            </button>
+          )}
+
           <button
             type="button"
-            onClick={toggleFullscreen}
+            onClick={() => void toggleFullscreen()}
             title={isFullscreen ? t('exitFullScreen') : t('fullScreen')}
             aria-label={isFullscreen ? t('exitFullScreen') : t('fullScreen')}
             className={`min-h-[36px] min-w-[36px] px-2.5 rounded-lg inline-flex items-center justify-center gap-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
@@ -3513,6 +3939,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                 const next = !prev;
                 if (!next) {
                   viewRef.current.hoverIdx = null;
+                  viewRef.current.hoverRawBarIdx = null;
                   viewRef.current.hoverY = null;
                   scheduleDraw();
                 }
@@ -3739,56 +4166,108 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             </div>
           ) : (
             <>
-              {/* Floating OHLCV + Indicator HUD */}
-              {inspectedPoint && (
-                <div
-                  className={`pointer-events-none absolute top-1.5 left-2 z-10 px-2 py-1 rounded-md text-[10.5px] sm:text-[11px] font-mono tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5 max-w-[calc(100%-96px)] ${palette.hudBg}`}
-                >
-                  <span className={palette.mutedText}>{inspectedPoint.label}</span>
-                  <span>
-                    O{' '}
-                    <strong className={inspectedPoint.close >= inspectedPoint.open ? 'text-[#089981]' : 'text-[#F23645]'}>
-                      {formatAxisPrice(inspectedPoint.open)}
-                    </strong>
-                  </span>
-                  <span>
-                    H{' '}
-                    <strong className={inspectedPoint.close >= inspectedPoint.open ? 'text-[#089981]' : 'text-[#F23645]'}>
-                      {formatAxisPrice(inspectedPoint.high)}
-                    </strong>
-                  </span>
-                  <span>
-                    L{' '}
-                    <strong className={inspectedPoint.close >= inspectedPoint.open ? 'text-[#089981]' : 'text-[#F23645]'}>
-                      {formatAxisPrice(inspectedPoint.low)}
-                    </strong>
-                  </span>
-                  <span>
-                    C{' '}
-                    <strong className={inspectedPoint.close >= inspectedPoint.open ? 'text-[#089981]' : 'text-[#F23645]'}>
-                      {formatAxisPrice(inspectedPoint.close)}
-                    </strong>
-                  </span>
-                  {showMA && indicators.ma20[inspectedIdx] !== null && (
-                    <span style={{ color: MA20_COLOR }}>
-                      MA20 {formatAxisPrice(indicators.ma20[inspectedIdx]!)}
-                    </span>
-                  )}
-                  {showEMA && indicators.ema9[inspectedIdx] !== null && (
-                    <span style={{ color: EMA9_COLOR }}>
-                      EMA9 {formatAxisPrice(indicators.ema9[inspectedIdx]!)}
-                    </span>
-                  )}
-                  {showVWAP && indicators.vwap[inspectedIdx] !== null && (
-                    <span style={{ color: VWAP_COLOR }}>
-                      VWAP {formatAxisPrice(indicators.vwap[inspectedIdx]!)}
-                    </span>
-                  )}
-                  {typeof inspectedPoint.volume === 'number' && (
+              {/* Floating OHLCV + Change% + Indicator HUD */}
+              {inspectedPoint && (() => {
+                const prevPt = inspectedIdx > 0 ? (displayPoints[inspectedIdx - 1] || points[inspectedIdx - 1]) : null;
+                const refBase = prevPt && prevPt.close > 0 ? prevPt.close : inspectedPoint.open;
+                const barDelta = inspectedPoint.close - refBase;
+                const barPct = refBase > 0 ? (barDelta / refBase) * 100 : 0;
+                const barUp = inspectedPoint.close >= inspectedPoint.open;
+                const deltaUp = barDelta >= 0;
+                return (
+                  <div
+                    className={`pointer-events-none absolute top-1.5 left-2 z-10 px-2 py-1 rounded-md text-[10.5px] sm:text-[11px] font-mono tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5 max-w-[calc(100%-96px)] ${palette.hudBg}`}
+                  >
                     <span className={palette.mutedText}>
-                      Vol {formatCompactVolume(inspectedPoint.volume)}
+                      {inspectedPoint.timestamp
+                        ? new Date(inspectedPoint.timestamp).toLocaleString(
+                            marketId === 'us' ? 'en-US' : 'en-IN',
+                            ['1m', '5m', '15m', '1h'].includes(timeframe)
+                              ? {
+                                  day: '2-digit',
+                                  month: 'short',
+                                  year: '2-digit',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  hour12: false,
+                                  timeZone:
+                                    marketId === 'india'
+                                      ? 'Asia/Kolkata'
+                                      : marketId === 'us'
+                                        ? 'America/New_York'
+                                        : 'UTC',
+                                }
+                              : {
+                                  day: '2-digit',
+                                  month: 'short',
+                                  year: 'numeric',
+                                  timeZone:
+                                    marketId === 'india'
+                                      ? 'Asia/Kolkata'
+                                      : marketId === 'us'
+                                        ? 'America/New_York'
+                                        : 'UTC',
+                                }
+                          )
+                        : inspectedPoint.label}
                     </span>
-                  )}
+                    <span>
+                      O{' '}
+                      <strong className={barUp ? 'text-[#089981]' : 'text-[#F23645]'}>
+                        {formatAxisPrice(inspectedPoint.open)}
+                      </strong>
+                    </span>
+                    <span>
+                      H{' '}
+                      <strong className={barUp ? 'text-[#089981]' : 'text-[#F23645]'}>
+                        {formatAxisPrice(inspectedPoint.high)}
+                      </strong>
+                    </span>
+                    <span>
+                      L{' '}
+                      <strong className={barUp ? 'text-[#089981]' : 'text-[#F23645]'}>
+                        {formatAxisPrice(inspectedPoint.low)}
+                      </strong>
+                    </span>
+                    <span>
+                      C{' '}
+                      <strong className={barUp ? 'text-[#089981]' : 'text-[#F23645]'}>
+                        {formatAxisPrice(inspectedPoint.close)}
+                      </strong>
+                    </span>
+                    <span className={`font-bold ${deltaUp ? 'text-[#089981]' : 'text-[#F23645]'}`}>
+                      {deltaUp ? '+' : ''}
+                      {formatAxisPrice(barDelta)} ({deltaUp ? '+' : ''}
+                      {barPct.toFixed(2)}%)
+                    </span>
+                    {showMA && indicators.ma20[inspectedIdx] !== null && (
+                      <span style={{ color: MA20_COLOR }}>
+                        MA20 {formatAxisPrice(indicators.ma20[inspectedIdx]!)}
+                      </span>
+                    )}
+                    {showEMA && indicators.ema9[inspectedIdx] !== null && (
+                      <span style={{ color: EMA9_COLOR }}>
+                        EMA9 {formatAxisPrice(indicators.ema9[inspectedIdx]!)}
+                      </span>
+                    )}
+                    {showVWAP && indicators.vwap[inspectedIdx] !== null && (
+                      <span style={{ color: VWAP_COLOR }}>
+                        VWAP {formatAxisPrice(indicators.vwap[inspectedIdx]!)}
+                      </span>
+                    )}
+                    {typeof inspectedPoint.volume === 'number' && (
+                      <span className={palette.mutedText}>
+                        Vol {formatCompactVolume(inspectedPoint.volume)}
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+
+              {/* Subtle pagination badge while fetching older historical candles */}
+              {loadingOlder && (
+                <div className="pointer-events-none absolute top-11 left-2 z-20 px-2 py-0.5 rounded bg-[#2962FF]/90 text-white text-[10px] font-bold shadow">
+                  Loading older history...
                 </div>
               )}
 

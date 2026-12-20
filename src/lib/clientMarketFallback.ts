@@ -616,44 +616,102 @@ export async function getFallbackAsset(
 }
 
 const BINANCE_INTERVAL_MAP: Record<ChartTimeframe, { interval: string; limit: number }> = {
-  '1m': { interval: '1m', limit: 60 },
-  '5m': { interval: '5m', limit: 60 },
-  '15m': { interval: '15m', limit: 60 },
-  '1h': { interval: '1h', limit: 60 },
-  '1D': { interval: '15m', limit: 64 },
-  '1W': { interval: '2h', limit: 84 },
-  '1M': { interval: '6h', limit: 120 },
-  '3M': { interval: '1d', limit: 90 },
-  '1Y': { interval: '3d', limit: 120 },
+  '1m': { interval: '1m', limit: 500 },
+  '5m': { interval: '5m', limit: 500 },
+  '15m': { interval: '15m', limit: 500 },
+  '1h': { interval: '1h', limit: 500 },
+  '1D': { interval: '1d', limit: 500 },
+  '1W': { interval: '1w', limit: 260 },
+  '1M': { interval: '1M', limit: 120 },
+  '3M': { interval: '1d', limit: 365 },
+  '1Y': { interval: '1w', limit: 260 },
 };
+
+function formatFallbackCandleLabel(ts: number, timeframe: ChartTimeframe, marketId: MarketId): string {
+  const d = new Date(ts);
+  const isIntraday = ['1m', '5m', '15m', '1h'].includes(timeframe);
+  const timeZone =
+    marketId === 'india' ? 'Asia/Kolkata' : marketId === 'us' ? 'America/New_York' : 'UTC';
+  const locale = marketId === 'us' ? 'en-US' : 'en-IN';
+  if (isIntraday) {
+    const dayPart = d.toLocaleDateString(locale, { day: '2-digit', month: 'short', timeZone });
+    const timePart = d.toLocaleTimeString(locale, {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone,
+    });
+    return `${dayPart} ${timePart}`;
+  }
+  return d.toLocaleDateString(locale, {
+    day: '2-digit',
+    month: 'short',
+    year: timeframe === '1M' || timeframe === '1W' || timeframe === '1Y' ? '2-digit' : undefined,
+    timeZone,
+  });
+}
+
+function toClientYahooSymbol(marketId: MarketId, symbol: string): string {
+  const clean = symbol.trim().toUpperCase();
+  if (marketId === 'india') {
+    if (clean === 'NIFTY50' || clean === 'NIFTY') return '^NSEI';
+    if (clean === 'SENSEX') return '^BSESN';
+    if (clean === 'NIFTY100') return '^CNX100';
+    if (clean === 'NIFTY500') return '^CRSLDX';
+    return clean.includes('.') ? clean : `${clean}.NS`;
+  }
+  if (marketId === 'forex') {
+    return `${clean.replace('/', '')}=X`;
+  }
+  if (marketId === 'bitcoin' || marketId === 'crypto') {
+    return `${clean.replace(/[^A-Z0-9]/g, '')}-USD`;
+  }
+  return clean;
+}
+
+async function fetchJsonViaCapacitorOrWeb<T>(url: string, timeoutMs = 5500): Promise<T | null> {
+  try {
+    const cap = (globalThis as { Capacitor?: { Plugins?: { CapacitorHttp?: { get?: (opts: { url: string; connectTimeout?: number; readTimeout?: number }) => Promise<{ status: number; data: unknown }> } } } }).Capacitor;
+    const capGet = cap?.Plugins?.CapacitorHttp?.get;
+    if (typeof capGet === 'function') {
+      const resp = await capGet({ url, connectTimeout: timeoutMs, readTimeout: timeoutMs });
+      if (resp && resp.status >= 200 && resp.status < 300 && resp.data) {
+        return (typeof resp.data === 'string' ? JSON.parse(resp.data) : resp.data) as T;
+      }
+    }
+  } catch {
+    // Fall through to standard fetch
+  }
+  return fetchJsonWithTimeout<T>(url, timeoutMs);
+}
 
 export async function getFallbackChart(
   marketId: MarketId,
   symbol: string,
   timeframe: ChartTimeframe,
-  currency: 'INR' | 'USD' | 'FX'
+  currency: 'INR' | 'USD' | 'FX',
+  beforeTs?: number
 ): Promise<ChartFeedResponse> {
+  const hasBefore = typeof beforeTs === 'number' && Number.isFinite(beforeTs) && beforeTs > 0;
   const cleanSym = symbol.trim().toUpperCase();
   const fx = await getLiveUsdFxRates();
   const multiplier = currency === 'INR' ? fx.usdInr : 1;
 
+  // 1) Binance Public Klines for Bitcoin & Crypto (supports true deep history & pagination)
   if (marketId === 'bitcoin' || marketId === 'crypto') {
     const pair = CRYPTO_BINANCE_PAIRS[cleanSym];
     if (pair) {
       const cfg = BINANCE_INTERVAL_MAP[timeframe] || BINANCE_INTERVAL_MAP['1D'];
+      const endTimeParam = hasBefore ? `&endTime=${Math.floor(beforeTs! - 1)}` : '';
       const rawKlines = await fetchJsonWithTimeout<unknown[][]>(
-        `https://api.binance.com/api/v3/klines?symbol=${pair}&interval=${cfg.interval}&limit=${cfg.limit}`
+        `https://api.binance.com/api/v3/klines?symbol=${pair}&interval=${cfg.interval}&limit=${cfg.limit}${endTimeParam}`
       );
       if (Array.isArray(rawKlines) && rawKlines.length > 0) {
-        const isIntraday = ['1m', '5m', '15m', '1h', '1D'].includes(timeframe);
         const points: ChartPoint[] = rawKlines.map((k) => {
           const ts = Number(k[0]);
-          const d = new Date(ts);
           return {
             timestamp: ts,
-            label: isIntraday
-              ? d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' })
-              : d.toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }),
+            label: formatFallbackCandleLabel(ts, timeframe, marketId),
             open: Number(k[1]) * multiplier,
             high: Number(k[2]) * multiplier,
             low: Number(k[3]) * multiplier,
@@ -669,12 +727,154 @@ export async function getFallbackChart(
           dataSource: 'live',
           quoteStatus: 'live',
           provider: 'Binance Public Klines',
-          lastUpdated: new Date().toISOString(),
+          lastUpdated: new Date(points[points.length - 1].timestamp).toISOString(),
           hasVolume: true,
+          hasMore: rawKlines.length >= Math.min(cfg.limit, 100),
           points,
         };
       }
     }
+  }
+
+  // 2) Yahoo Finance v8 historical candles for India, US & Forex (works seamlessly via CapacitorHttp on Android APK)
+  if (marketId === 'india' || marketId === 'us' || marketId === 'forex') {
+    const yCfgMap: Record<ChartTimeframe, { interval: string; range: string; pageSpanSec: number; canPage: boolean }> = {
+      '1m': { interval: '1m', range: '7d', pageSpanSec: 7 * 86_400, canPage: true },
+      '5m': { interval: '5m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },
+      '15m': { interval: '15m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },
+      '1h': { interval: '60m', range: '3mo', pageSpanSec: 90 * 86_400, canPage: true },
+      '1D': { interval: '1d', range: '2y', pageSpanSec: 730 * 86_400, canPage: true },
+      '1W': { interval: '1wk', range: '5y', pageSpanSec: 5 * 365 * 86_400, canPage: true },
+      '1M': { interval: '1mo', range: 'max', pageSpanSec: 15 * 365 * 86_400, canPage: false },
+      '3M': { interval: '1d', range: '1y', pageSpanSec: 365 * 86_400, canPage: true },
+      '1Y': { interval: '1wk', range: '5y', pageSpanSec: 5 * 365 * 86_400, canPage: true },
+    };
+    const yCfg = yCfgMap[timeframe] || yCfgMap['1D'];
+    if (!hasBefore || yCfg.canPage) {
+      const ySym = toClientYahooSymbol(marketId, cleanSym);
+      const qRange = hasBefore
+        ? `period1=${Math.max(0, Math.floor(beforeTs! / 1000) - 1 - yCfg.pageSpanSec)}&period2=${Math.floor(beforeTs! / 1000) - 1}`
+        : `range=${yCfg.range}`;
+      const json = await fetchJsonViaCapacitorOrWeb<{
+        chart?: {
+          result?: Array<{
+            timestamp?: number[];
+            indicators?: {
+              quote?: Array<{
+                open?: Array<number | null>;
+                high?: Array<number | null>;
+                low?: Array<number | null>;
+                close?: Array<number | null>;
+                volume?: Array<number | null>;
+              }>;
+            };
+          }>;
+        };
+      }>(
+        `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ySym)}?interval=${yCfg.interval}&${qRange}`,
+        5500
+      );
+      const r = json?.chart?.result?.[0];
+      const tsArr = r?.timestamp || [];
+      const q = r?.indicators?.quote?.[0];
+      if (tsArr.length > 0 && q?.close) {
+        const mult = marketId === 'us' && currency === 'INR' ? fx.usdInr : marketId === 'india' && currency === 'USD' ? 1 / fx.usdInr : 1;
+        const pts: ChartPoint[] = [];
+        for (let i = 0; i < tsArr.length; i++) {
+          const close = q.close[i];
+          if (typeof close !== 'number' || !Number.isFinite(close) || close <= 0) continue;
+          const tsMs = tsArr[i] * 1000;
+          if (hasBefore && tsMs >= beforeTs!) continue;
+          const open = typeof q.open?.[i] === 'number' && q.open[i]! > 0 ? q.open[i]! : close;
+          const high = typeof q.high?.[i] === 'number' && q.high[i]! > 0 ? q.high[i]! : Math.max(open, close);
+          const low = typeof q.low?.[i] === 'number' && q.low[i]! > 0 ? q.low[i]! : Math.min(open, close);
+          const rawVol = q.volume?.[i];
+          pts.push({
+            timestamp: tsMs,
+            label: formatFallbackCandleLabel(tsMs, timeframe, marketId),
+            open: open * mult,
+            high: high * mult,
+            low: low * mult,
+            close: close * mult,
+            volume: typeof rawVol === 'number' && Number.isFinite(rawVol) && rawVol >= 0 ? rawVol : undefined,
+          });
+        }
+        if (pts.length > 0) {
+          const trimmed = pts.length > 1000 ? pts.slice(-1000) : pts;
+          return {
+            marketId,
+            symbol: cleanSym,
+            timeframe,
+            currency,
+            dataSource: 'live',
+            quoteStatus: 'live',
+            provider: `Yahoo Finance (${timeframe})`,
+            lastUpdated: new Date(trimmed[trimmed.length - 1].timestamp).toISOString(),
+            hasVolume: trimmed.some((p) => typeof p.volume === 'number' && p.volume > 0),
+            hasMore: yCfg.canPage && trimmed.length >= 3,
+            points: trimmed,
+          };
+        }
+      }
+    }
+  }
+
+  // 3) Frankfurter ECB Historical FX fallback (CORS-friendly, multi-year real FX history)
+  if (marketId === 'forex' && !hasBefore) {
+    const [base, quote] = cleanSym.split('/');
+    if (base && quote) {
+      const daysBack = timeframe === '1M' ? 1460 : timeframe === '1W' ? 730 : 365;
+      const start = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const hist = await fetchJsonWithTimeout<{ rates?: Record<string, Record<string, number>> }>(
+        `https://api.frankfurter.app/${start}..?from=${encodeURIComponent(base)}&to=${encodeURIComponent(quote)}`
+      );
+      const entries = hist?.rates ? Object.entries(hist.rates).sort(([a], [b]) => a.localeCompare(b)) : [];
+      if (entries.length >= 4) {
+        const points: ChartPoint[] = entries.map(([dateStr, r], idx) => {
+          const val = r[quote];
+          const prevVal = idx === 0 ? val : entries[idx - 1][1][quote] || val;
+          const ts = new Date(dateStr).getTime();
+          return {
+            timestamp: ts,
+            label: formatFallbackCandleLabel(ts, timeframe, marketId),
+            open: prevVal,
+            high: Math.max(val, prevVal) * 1.001,
+            low: Math.min(val, prevVal) * 0.999,
+            close: val,
+          };
+        });
+        return {
+          marketId,
+          symbol: cleanSym,
+          timeframe,
+          currency,
+          dataSource: 'live',
+          quoteStatus: 'delayed',
+          provider: 'Frankfurter ECB Historical FX',
+          lastUpdated: new Date(points[points.length - 1].timestamp).toISOString(),
+          hasVolume: false,
+          hasMore: false,
+          points,
+        };
+      }
+    }
+  }
+
+  // If paginating older history and no live source returned older bars, return empty list cleanly
+  if (hasBefore) {
+    return {
+      marketId,
+      symbol: cleanSym,
+      timeframe,
+      currency,
+      dataSource: 'live',
+      quoteStatus: 'delayed',
+      provider: 'History End',
+      lastUpdated: new Date().toISOString(),
+      hasVolume: false,
+      hasMore: false,
+      points: [],
+    };
   }
 
   const { asset } = await getFallbackAsset(marketId, cleanSym);
@@ -696,6 +896,7 @@ export async function getFallbackChart(
     provider: 'Stock View 360 Chart Simulator',
     lastUpdated: new Date().toISOString(),
     hasVolume: false,
+    hasMore: false,
     points,
   };
 }

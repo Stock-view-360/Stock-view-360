@@ -115,6 +115,7 @@ export interface ChartFeedResponse {
   lastUpdated?: string;
   apiError?: string;
   hasVolume?: boolean;
+  hasMore?: boolean;
   points: ChartPoint[];
 }
 
