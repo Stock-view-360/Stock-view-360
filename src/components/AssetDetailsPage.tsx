@@ -352,35 +352,35 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
       </div>
 
       {/* Interactive Intraday & Multi-Day TradingView Price Chart */}
-      {hasPrice && (
-        <InteractiveChart
-          marketId={asset.market}
-          symbol={asset.symbol}
-          currency={chartCurrency}
-          asset={asset}
-          valueFormat={asset.isSimulatedIndex ? 'index' : 'currency'}
-          timeframes={['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
-          height={380}
-          assetName={asset.name}
-          livePrice={
-            asset.nativeCurrency === 'FX'
+      <InteractiveChart
+        marketId={asset.market}
+        symbol={asset.symbol}
+        currency={chartCurrency}
+        asset={asset}
+        valueFormat={asset.isSimulatedIndex ? 'index' : 'currency'}
+        timeframes={['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+        height={380}
+        assetName={asset.name}
+        livePrice={
+          hasPrice
+            ? asset.nativeCurrency === 'FX'
               ? asset.priceNative
               : chartCurrency === 'INR'
                 ? asset.priceInr
                 : asset.priceUsd || asset.priceNative
-          }
-          liveChangePercent={asset.changePercent}
-          liveUpdatedAt={asset.lastUpdated}
-          onBuy={(prefill) => {
-            setTradePrefill(prefill);
-            setTradeSide('BUY');
-          }}
-          onSell={(prefill) => {
-            setTradePrefill(prefill);
-            setTradeSide('SELL');
-          }}
-        />
-      )}
+            : undefined
+        }
+        liveChangePercent={hasPrice ? asset.changePercent : undefined}
+        liveUpdatedAt={asset.lastUpdated}
+        onBuy={(prefill) => {
+          setTradePrefill(prefill);
+          setTradeSide('BUY');
+        }}
+        onSell={(prefill) => {
+          setTradePrefill(prefill);
+          setTradeSide('SELL');
+        }}
+      />
 
       {/* Open Position Card */}
       {openPos && (() => {
