@@ -817,10 +817,23 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   }, [timeframe, chartData?.quoteStatus, loadChart]);
 
   // Merge latest verified livePrice seamlessly into the rightmost active candle
+  // Never overwrite a live candlestick feed with a stale demo quote or mismatched price scale (>15% gap)
+  const assetIsDemoQuote = assetProp?.dataSource === 'demo' || assetProp?.quoteStatus === 'demo';
+  const chartIsLive = chartData?.dataSource === 'live';
+  const canMergeLivePrice = useMemo(() => {
+    const raw = Array.isArray(chartData?.points) ? chartData.points : [];
+    if (raw.length === 0) return false;
+    if (typeof livePrice !== 'number' || !Number.isFinite(livePrice) || livePrice <= 0) return false;
+    if (chartIsLive && assetIsDemoQuote) return false;
+    const lastClose = raw[raw.length - 1].close;
+    if (lastClose > 0 && Math.abs(livePrice - lastClose) / lastClose > 0.1) return false;
+    return true;
+  }, [chartData?.points, livePrice, chartIsLive, assetIsDemoQuote]);
+
   const points: ChartPoint[] = useMemo(() => {
     const raw = Array.isArray(chartData?.points) ? chartData.points : [];
     if (raw.length === 0) return [];
-    if (typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0) {
+    if (canMergeLivePrice && typeof livePrice === 'number') {
       const cloned = [...raw];
       const last = cloned[cloned.length - 1];
       cloned[cloned.length - 1] = {
@@ -832,7 +845,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       return cloned;
     }
     return raw;
-  }, [chartData?.points, livePrice]);
+  }, [chartData?.points, livePrice, canMergeLivePrice]);
 
   // Display bars (apply Heikin Ashi transform when selected, keep raw OHLC for accurate indicators & SL/TP)
   const displayPoints: ChartPoint[] = useMemo(() => {
@@ -933,15 +946,18 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   // Resolve current price & freshness metadata
   const latestCandlePrice = points.length > 0 ? points[points.length - 1].close : undefined;
   const headerPrice =
-    typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0
+    canMergeLivePrice && typeof livePrice === 'number'
       ? livePrice
-      : latestCandlePrice;
+      : latestCandlePrice ??
+        (typeof livePrice === 'number' && Number.isFinite(livePrice) && livePrice > 0 ? livePrice : undefined);
   const headerPct =
-    typeof liveChangePercent === 'number' && Number.isFinite(liveChangePercent)
+    canMergeLivePrice && typeof liveChangePercent === 'number' && Number.isFinite(liveChangePercent)
       ? liveChangePercent
       : points.length > 1 && points[0].close > 0
         ? ((points[points.length - 1].close - points[0].close) / points[0].close) * 100
-        : 0;
+        : typeof liveChangePercent === 'number' && Number.isFinite(liveChangePercent)
+          ? liveChangePercent
+          : 0;
   const headerIsUp = headerPct >= 0;
 
   // Dynamic right price scale width (wide enough for prices + draggable pill handles)

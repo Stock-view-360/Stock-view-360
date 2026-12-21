@@ -38,6 +38,20 @@ let binanceTickerCache: CachedValue<{
   live: boolean;
   updatedAt: string;
 }> | null = null;
+const yahooQuoteCache = new Map<
+  string,
+  CachedValue<{
+    price: number;
+    prevClose: number;
+    changeValue: number;
+    changePercent: number;
+    dayHigh: number;
+    dayLow: number;
+    volume?: number;
+    lastUpdated: string;
+    resolvedSymbol: string;
+  } | null>
+>();
 
 async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 4500): Promise<T | null> {
   try {
@@ -545,6 +559,31 @@ export async function getFallbackMarketFeed(
     crypto: 'Global Crypto Market',
   };
 
+  const liveIndices =
+    marketId === 'india'
+      ? await Promise.all(
+          DEMO_INDIA_INDICES.map(async (idx) => {
+            const q = await fetchYahooLiveQuote('india', idx.symbol);
+            if (!q) {
+              return { ...idx, lastUpdated: now, providerLabel: 'Simulated Index' };
+            }
+            return {
+              ...idx,
+              value: q.price,
+              pointsChange: q.changeValue,
+              changePercent: q.changePercent,
+              dayHigh: q.dayHigh,
+              dayLow: q.dayLow,
+              prevClose: q.prevClose,
+              dataSource: 'live' as const,
+              quoteStatus: 'live' as const,
+              lastUpdated: q.lastUpdated,
+              providerLabel: 'Yahoo Finance Live',
+            };
+          })
+        )
+      : undefined;
+
   return {
     marketId,
     title: titleMap[marketId],
@@ -564,10 +603,7 @@ export async function getFallbackMarketFeed(
     pageSize,
     totalPages,
     categories,
-    indices:
-      marketId === 'india'
-        ? DEMO_INDIA_INDICES.map((idx) => ({ ...idx, lastUpdated: now, providerLabel: 'Simulated Index' }))
-        : undefined,
+    indices: liveIndices,
     assets: pagedAssets,
   };
 }
@@ -577,8 +613,11 @@ export async function getFallbackAsset(
   symbol: string
 ): Promise<{ asset: MarketAsset | null }> {
   const target = symbol.trim().toUpperCase();
+  const fx = await getLiveUsdFxRates();
+
   if (marketId === 'india' && (target.startsWith('NIFTY') || target === 'SENSEX')) {
     const idx = DEMO_INDIA_INDICES.find((i) => i.symbol.toUpperCase() === target);
+    const liveQ = await fetchYahooLiveQuote('india', target);
     if (idx) {
       return {
         asset: {
@@ -589,20 +628,84 @@ export async function getFallbackAsset(
           exchange: `${idx.exchange} Index`,
           sectorOrCategory: 'Index',
           nativeCurrency: 'INR',
-          priceNative: idx.value,
-          priceInr: idx.value,
-          changeValue: idx.pointsChange,
-          changePercent: idx.changePercent,
-          dayHigh: idx.dayHigh,
-          dayLow: idx.dayLow,
-          prevClose: idx.prevClose,
+          priceNative: liveQ ? liveQ.price : idx.value,
+          priceInr: liveQ ? liveQ.price : idx.value,
+          changeValue: liveQ ? liveQ.changeValue : idx.pointsChange,
+          changePercent: liveQ ? liveQ.changePercent : idx.changePercent,
+          dayHigh: liveQ ? liveQ.dayHigh : idx.dayHigh,
+          dayLow: liveQ ? liveQ.dayLow : idx.dayLow,
+          prevClose: liveQ ? liveQ.prevClose : idx.prevClose,
           volumeLabel: 'Index',
           marketCapLabel: 'Benchmark',
           lotOrUnitLabel: 'Units',
-          dataSource: 'demo',
-          quoteStatus: 'demo',
-          lastUpdated: new Date().toISOString(),
+          dataSource: liveQ ? 'live' : 'demo',
+          quoteStatus: liveQ ? 'live' : 'demo',
+          lastUpdated: liveQ ? liveQ.lastUpdated : new Date().toISOString(),
+          providerLabel: liveQ ? 'Yahoo Finance Live' : 'Simulated Index',
           isSimulatedIndex: true,
+        },
+      };
+    }
+  }
+
+  const catalogMatch = getDemoCatalogForMarket(marketId).find(
+    (a) => a.symbol.toUpperCase() === target
+  );
+
+  if (marketId === 'india' || marketId === 'us' || marketId === 'forex') {
+    const liveQ = await fetchYahooLiveQuote(marketId, target);
+    if (liveQ) {
+      const isBse = liveQ.resolvedSymbol.endsWith('.BO') || target.endsWith('.BO');
+      const clean = target.replace(/\.(NS|BO)$/i, '');
+      const base: MarketAsset = catalogMatch || {
+        assetId:
+          marketId === 'india'
+            ? `india_${clean.replace(/[^A-Z0-9]/g, '_')}_${isBse ? 'BSE' : 'NSE'}`
+            : `${marketId}_${clean.replace(/[^A-Z0-9]/g, '_')}`,
+        symbol: target,
+        name: marketId === 'india' ? `${clean} (${isBse ? 'BSE' : 'NSE'})` : target,
+        market: marketId,
+        exchange: marketId === 'india' ? (isBse ? 'BSE' : 'NSE') : marketId === 'us' ? 'NASDAQ/NYSE' : 'FX',
+        sectorOrCategory: marketId === 'forex' ? 'Currency Pair' : 'Equities',
+        nativeCurrency: marketId === 'india' ? 'INR' : marketId === 'forex' ? 'FX' : 'USD',
+        priceNative: liveQ.price,
+        priceInr: marketId === 'us' ? Number((liveQ.price * fx.usdInr).toFixed(2)) : liveQ.price,
+        changeValue: liveQ.changeValue,
+        changePercent: liveQ.changePercent,
+        dayHigh: liveQ.dayHigh,
+        dayLow: liveQ.dayLow,
+        prevClose: liveQ.prevClose,
+        volumeLabel: typeof liveQ.volume === 'number' && liveQ.volume > 0 ? liveQ.volume.toLocaleString('en-IN') : '—',
+        marketCapLabel: '—',
+        lotOrUnitLabel: marketId === 'forex' ? 'Lot' : 'Shares',
+        dataSource: 'live',
+        quoteStatus: 'live',
+        lastUpdated: liveQ.lastUpdated,
+        providerLabel: 'Yahoo Finance Live',
+      };
+      return {
+        asset: {
+          ...base,
+          priceNative: liveQ.price,
+          priceUsd: marketId === 'us' ? liveQ.price : marketId === 'india' ? Number((liveQ.price / fx.usdInr).toFixed(4)) : undefined,
+          priceInr:
+            marketId === 'india'
+              ? liveQ.price
+              : marketId === 'us'
+                ? Number((liveQ.price * fx.usdInr).toFixed(2))
+                : base.symbol.endsWith('/INR')
+                  ? liveQ.price
+                  : base.priceInr,
+          changeValue: liveQ.changeValue,
+          changePercent: liveQ.changePercent,
+          dayHigh: liveQ.dayHigh,
+          dayLow: liveQ.dayLow,
+          prevClose: liveQ.prevClose,
+          quotePending: false,
+          dataSource: 'live',
+          quoteStatus: 'live',
+          lastUpdated: liveQ.lastUpdated,
+          providerLabel: 'Yahoo Finance Live',
         },
       };
     }
@@ -611,11 +714,11 @@ export async function getFallbackAsset(
   const feed = await getFallbackMarketFeed(marketId);
   const match =
     feed.assets.find((a) => a.symbol.toUpperCase() === target) ||
-    getDemoCatalogForMarket(marketId).find((a) => a.symbol.toUpperCase() === target) ||
+    catalogMatch ||
     null;
   if (match) return { asset: match };
 
-  // Support opening ANY live NSE/BSE, US, Forex, or Crypto ticker typed by the user
+  // Support opening ANY live NSE/BSE ticker typed by the user
   if (marketId === 'india' && /^[A-Z0-9&.-]{1,20}$/.test(target)) {
     const isBse = target.endsWith('.BO');
     const clean = target.replace(/\.(NS|BO)$/i, '');
@@ -750,6 +853,89 @@ async function fetchJsonViaCapacitorOrWeb<T>(url: string, timeoutMs = 6000): Pro
   return fetchJsonWithTimeout<T>(url, timeoutMs);
 }
 
+async function fetchYahooJsonWithMirror<T>(pathAndQuery: string, timeoutMs = 6500): Promise<T | null> {
+  const hosts = ['https://query1.finance.yahoo.com', 'https://query2.finance.yahoo.com'];
+  for (const host of hosts) {
+    const res = await fetchJsonViaCapacitorOrWeb<T>(`${host}${pathAndQuery}`, timeoutMs);
+    if (res) return res;
+  }
+  return null;
+}
+
+async function fetchYahooLiveQuote(marketId: MarketId, symbol: string) {
+  const cleanSym = symbol.trim().toUpperCase();
+  const key = `${marketId}:${cleanSym}`;
+  const cached = yahooQuoteCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const primarySym = toClientYahooSymbol(marketId, cleanSym);
+  const candidates =
+    marketId === 'india' &&
+    !cleanSym.includes('.') &&
+    !['NIFTY50', 'NIFTY', 'NIFTY 50', 'SENSEX', 'NIFTY100', 'NIFTY500'].includes(cleanSym)
+      ? [primarySym, `${cleanSym}.BO`]
+      : [primarySym];
+
+  for (const ySym of candidates) {
+    const json = await fetchYahooJsonWithMirror<{
+      chart?: {
+        result?: Array<{
+          meta?: {
+            regularMarketPrice?: number;
+            chartPreviousClose?: number;
+            previousClose?: number;
+            regularMarketDayHigh?: number;
+            regularMarketDayLow?: number;
+            regularMarketVolume?: number;
+            regularMarketTime?: number;
+          };
+        }>;
+      };
+    }>(`/v8/finance/chart/${encodeURIComponent(ySym)}?interval=1d&range=5d`, 5500);
+    const meta = json?.chart?.result?.[0]?.meta;
+    const price = meta?.regularMarketPrice;
+    if (typeof price === 'number' && Number.isFinite(price) && price > 0) {
+      const prevClose =
+        typeof meta?.previousClose === 'number' && meta.previousClose > 0
+          ? meta.previousClose
+          : typeof meta?.chartPreviousClose === 'number' && meta.chartPreviousClose > 0
+            ? meta.chartPreviousClose
+            : price;
+      const changeValue = price - prevClose;
+      const changePercent = prevClose > 0 ? Number(((changeValue / prevClose) * 100).toFixed(2)) : 0;
+      const data = {
+        price,
+        prevClose,
+        changeValue: Number(changeValue.toFixed(4)),
+        changePercent,
+        dayHigh:
+          typeof meta?.regularMarketDayHigh === 'number' && meta.regularMarketDayHigh > 0
+            ? Math.max(meta.regularMarketDayHigh, price)
+            : price,
+        dayLow:
+          typeof meta?.regularMarketDayLow === 'number' && meta.regularMarketDayLow > 0
+            ? Math.min(meta.regularMarketDayLow, price)
+            : price,
+        volume:
+          typeof meta?.regularMarketVolume === 'number' && Number.isFinite(meta.regularMarketVolume)
+            ? meta.regularMarketVolume
+            : undefined,
+        lastUpdated: meta?.regularMarketTime
+          ? new Date(meta.regularMarketTime * 1000).toISOString()
+          : new Date().toISOString(),
+        resolvedSymbol: ySym,
+      };
+      yahooQuoteCache.set(key, { expiresAt: Date.now() + 20_000, data });
+      return data;
+    }
+  }
+
+  yahooQuoteCache.set(key, { expiresAt: Date.now() + 10_000, data: null });
+  return null;
+}
+
 export async function getFallbackChart(
   marketId: MarketId,
   symbol: string,
@@ -829,7 +1015,7 @@ export async function getFallbackChart(
         : `range=${yCfg.range}`;
 
       for (const ySym of candidates) {
-        const json = await fetchJsonViaCapacitorOrWeb<{
+        const json = await fetchYahooJsonWithMirror<{
           chart?: {
             result?: Array<{
               meta?: { regularMarketTime?: number };
@@ -846,7 +1032,7 @@ export async function getFallbackChart(
             }>;
           };
         }>(
-          `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(ySym)}?interval=${yCfg.interval}&${qRange}`,
+          `/v8/finance/chart/${encodeURIComponent(ySym)}?interval=${yCfg.interval}&${qRange}`,
           6500
         );
         const r = json?.chart?.result?.[0];
@@ -854,17 +1040,19 @@ export async function getFallbackChart(
         const q = r?.indicators?.quote?.[0];
         if (tsArr.length > 0 && q?.close) {
           const mult = marketId === 'us' && currency === 'INR' ? fx.usdInr : marketId === 'india' && currency === 'USD' ? 1 / fx.usdInr : 1;
-          const rawPts: ChartPoint[] = [];
+          const byTs = new Map<number, ChartPoint>();
           for (let i = 0; i < tsArr.length; i++) {
             const close = q.close[i];
             if (typeof close !== 'number' || !Number.isFinite(close) || close <= 0) continue;
             const tsMs = tsArr[i] * 1000;
             if (hasBefore && tsMs >= beforeTs!) continue;
             const open = typeof q.open?.[i] === 'number' && q.open[i]! > 0 ? q.open[i]! : close;
-            const high = typeof q.high?.[i] === 'number' && q.high[i]! > 0 ? q.high[i]! : Math.max(open, close);
-            const low = typeof q.low?.[i] === 'number' && q.low[i]! > 0 ? q.low[i]! : Math.min(open, close);
+            const rawHigh = typeof q.high?.[i] === 'number' && q.high[i]! > 0 ? q.high[i]! : Math.max(open, close);
+            const rawLow = typeof q.low?.[i] === 'number' && q.low[i]! > 0 ? q.low[i]! : Math.min(open, close);
+            const high = Math.max(rawHigh, open, close);
+            const low = Math.min(rawLow, open, close);
             const rawVol = q.volume?.[i];
-            rawPts.push({
+            byTs.set(tsMs, {
               timestamp: tsMs,
               label: formatFallbackCandleLabel(tsMs, timeframe, marketId),
               open: open * mult,
@@ -874,6 +1062,7 @@ export async function getFallbackChart(
               volume: typeof rawVol === 'number' && Number.isFinite(rawVol) && rawVol >= 0 ? rawVol : undefined,
             });
           }
+          const rawPts = Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
           const finalPts = timeframe === '4h' ? aggregateHourlyTo4hFallback(rawPts, marketId) : rawPts;
           if (finalPts.length > 0) {
             const trimmed = finalPts.length > 1000 ? finalPts.slice(-1000) : finalPts;
