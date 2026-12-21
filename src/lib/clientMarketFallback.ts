@@ -5,6 +5,7 @@ import {
   DEMO_FOREX_PAIRS,
   DEMO_INDIA_INDICES,
   DEMO_INDIA_STOCKS,
+  DEMO_US_INDICES,
   DEMO_US_STOCKS,
   generateDeterministicSeries,
   getDemoCatalogForMarket,
@@ -405,9 +406,9 @@ export async function getFallbackOverview() {
   const forexAssets = buildAllMarketAssets('forex', fx.usdInr, fx.rates, fx.live, crypto.tickers, crypto.live, now);
 
   const nifty = DEMO_INDIA_INDICES[0];
-  const aapl = usAssets[0];
+  const nasdaq = DEMO_US_INDICES[0];
   const btc = btcAssets[0];
-  const eth = cryptoAssets[1] || cryptoAssets[0];
+  const eth = cryptoAssets[0];
   const usdInrPair = forexAssets.find((f) => f.symbol === 'USD/INR') || forexAssets[0];
 
   return {
@@ -437,9 +438,9 @@ export async function getFallbackOverview() {
         marketStatus: getClientMarketStatus('us'),
         provider: 'Stock View 360 Simulator',
         lastUpdated: now,
-        headlineSymbol: aapl.symbol,
-        headlinePrice: formatUsd(aapl.priceNative),
-        headlineChangePercent: aapl.changePercent,
+        headlineSymbol: nasdaq.symbol,
+        headlinePrice: nasdaq.value.toLocaleString('en-US', { maximumFractionDigits: 2 }),
+        headlineChangePercent: nasdaq.changePercent,
         assetCount: usAssets.length,
       },
       {
@@ -560,10 +561,10 @@ export async function getFallbackMarketFeed(
   };
 
   const liveIndices =
-    marketId === 'india'
+    marketId === 'india' || marketId === 'us'
       ? await Promise.all(
-          DEMO_INDIA_INDICES.map(async (idx) => {
-            const q = await fetchYahooLiveQuote('india', idx.symbol);
+          (marketId === 'india' ? DEMO_INDIA_INDICES : DEMO_US_INDICES).map(async (idx) => {
+            const q = await fetchYahooLiveQuote(marketId, idx.symbol);
             if (!q) {
               return { ...idx, lastUpdated: now, providerLabel: 'Simulated Index' };
             }
@@ -615,21 +616,36 @@ export async function getFallbackAsset(
   const target = symbol.trim().toUpperCase();
   const fx = await getLiveUsdFxRates();
 
-  if (marketId === 'india' && (target.startsWith('NIFTY') || target === 'SENSEX')) {
-    const idx = DEMO_INDIA_INDICES.find((i) => i.symbol.toUpperCase() === target);
-    const liveQ = await fetchYahooLiveQuote('india', target);
+  if (
+    (marketId === 'india' && (target.startsWith('NIFTY') || target === 'SENSEX')) ||
+    (marketId === 'us' && ['NASDAQ', 'IXIC', 'SP500', 'S&P500', 'GSPC', 'DOWJONES', 'DJI', 'DOW'].includes(target))
+  ) {
+    const idxList = marketId === 'india' ? DEMO_INDIA_INDICES : DEMO_US_INDICES;
+    const normalizedTarget =
+      target === 'IXIC'
+        ? 'NASDAQ'
+        : target === 'GSPC' || target === 'S&P500'
+          ? 'SP500'
+          : target === 'DJI' || target === 'DOW'
+            ? 'DOWJONES'
+            : target;
+    const idx = idxList.find((i) => i.symbol.toUpperCase() === normalizedTarget);
+    const liveQ = await fetchYahooLiveQuote(marketId, normalizedTarget);
     if (idx) {
+      const priceVal = liveQ ? liveQ.price : idx.value;
+      const isUsd = marketId === 'us';
       return {
         asset: {
-          assetId: idx.assetId || `india_INDEX_${idx.symbol}`,
+          assetId: idx.assetId || `${marketId}_INDEX_${idx.symbol}`,
           symbol: idx.symbol,
           name: `${idx.name}`,
-          market: 'india',
+          market: marketId,
           exchange: `${idx.exchange} Index`,
           sectorOrCategory: 'Index',
-          nativeCurrency: 'INR',
-          priceNative: liveQ ? liveQ.price : idx.value,
-          priceInr: liveQ ? liveQ.price : idx.value,
+          nativeCurrency: isUsd ? 'USD' : 'INR',
+          priceNative: priceVal,
+          priceUsd: isUsd ? priceVal : undefined,
+          priceInr: isUsd ? Number((priceVal * fx.usdInr).toFixed(2)) : priceVal,
           changeValue: liveQ ? liveQ.changeValue : idx.pointsChange,
           changePercent: liveQ ? liveQ.changePercent : idx.changePercent,
           dayHigh: liveQ ? liveQ.dayHigh : idx.dayHigh,
@@ -755,6 +771,7 @@ const BINANCE_INTERVAL_MAP: Record<ChartTimeframe, { interval: string; limit: nu
   '1m': { interval: '1m', limit: 500 },
   '5m': { interval: '5m', limit: 500 },
   '15m': { interval: '15m', limit: 500 },
+  '30m': { interval: '30m', limit: 500 },
   '1h': { interval: '1h', limit: 500 },
   '4h': { interval: '4h', limit: 500 },
   '1D': { interval: '1d', limit: 500 },
@@ -766,7 +783,7 @@ const BINANCE_INTERVAL_MAP: Record<ChartTimeframe, { interval: string; limit: nu
 
 function formatFallbackCandleLabel(ts: number, timeframe: ChartTimeframe, marketId: MarketId): string {
   const d = new Date(ts);
-  const isIntraday = ['1m', '5m', '15m', '1h', '4h'].includes(timeframe);
+  const isIntraday = ['1m', '5m', '15m', '30m', '1h', '4h'].includes(timeframe);
   const timeZone =
     marketId === 'india' ? 'Asia/Kolkata' : marketId === 'us' ? 'America/New_York' : 'UTC';
   const locale = marketId === 'us' ? 'en-US' : 'en-IN';
@@ -820,6 +837,12 @@ function toClientYahooSymbol(marketId: MarketId, symbol: string): string {
     if (clean === 'NIFTY100' || clean === 'NIFTY 100') return '^CNX100';
     if (clean === 'NIFTY500' || clean === 'NIFTY 500') return '^CRSLDX';
     return clean.includes('.') ? clean : `${clean}.NS`;
+  }
+  if (marketId === 'us') {
+    if (clean === 'NASDAQ' || clean === 'IXIC' || clean === '^IXIC') return '^IXIC';
+    if (clean === 'SP500' || clean === 'S&P500' || clean === 'GSPC' || clean === '^GSPC') return '^GSPC';
+    if (clean === 'DOWJONES' || clean === 'DOW' || clean === 'DJI' || clean === '^DJI') return '^DJI';
+    return clean;
   }
   if (marketId === 'forex') {
     return `${clean.replace('/', '')}=X`;
@@ -993,6 +1016,7 @@ export async function getFallbackChart(
       '1m': { interval: '1m', range: '7d', pageSpanSec: 7 * 86_400, canPage: true },
       '5m': { interval: '5m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },
       '15m': { interval: '15m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },
+      '30m': { interval: '30m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },
       '1h': { interval: '60m', range: '3mo', pageSpanSec: 90 * 86_400, canPage: true },
       '4h': { interval: '60m', range: '6mo', pageSpanSec: 180 * 86_400, canPage: true },
       '1D': { interval: '1d', range: '5y', pageSpanSec: 5 * 365 * 86_400, canPage: true },
@@ -1213,34 +1237,24 @@ export function openBinanceFallbackWebSocket(
           const changePercent = open > 0 ? ((priceUsd - open) / open) * 100 : 0;
           const now = new Date().toISOString();
 
-          const updates: WsQuoteUpdate[] = [
-            {
-              assetId: `crypto_${sym}`,
-              symbol: sym,
-              market: 'crypto',
-              priceNative: priceUsd,
-              priceUsd,
-              priceInr: Number((priceUsd * usdInr).toFixed(2)),
-              changeValue,
-              changePercent: Number(changePercent.toFixed(2)),
-              dayHigh: Number(d.h) || priceUsd,
-              dayLow: Number(d.l) || priceUsd,
-              quoteStatus: 'live',
-              dataSource: 'live',
-              lastUpdated: now,
-              providerLabel: 'Binance Live Stream',
-            },
-          ];
+          const baseUpdate: WsQuoteUpdate = {
+            assetId: sym === 'BTC' ? 'bitcoin_BTC' : `crypto_${sym}`,
+            symbol: sym,
+            market: sym === 'BTC' ? 'bitcoin' : 'crypto',
+            priceNative: priceUsd,
+            priceUsd,
+            priceInr: Number((priceUsd * usdInr).toFixed(2)),
+            changeValue,
+            changePercent: Number(changePercent.toFixed(2)),
+            dayHigh: Number(d.h) || priceUsd,
+            dayLow: Number(d.l) || priceUsd,
+            quoteStatus: 'live',
+            dataSource: 'live',
+            lastUpdated: now,
+            providerLabel: 'Binance Live Stream',
+          };
 
-          if (sym === 'BTC') {
-            updates.push({
-              ...updates[0],
-              assetId: 'bitcoin_BTC',
-              market: 'bitcoin',
-            });
-          }
-
-          onUpdates(updates);
+          onUpdates([baseUpdate]);
         } catch {
           // Ignore invalid socket packet
         }

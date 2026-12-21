@@ -13,9 +13,11 @@ import {
   Lock,
   LogIn,
   LogOut,
+  Moon,
   Repeat,
   Settings,
   Star,
+  Sun,
   User,
   UserPlus,
   WifiOff,
@@ -27,13 +29,20 @@ import { TradingProvider, useTrading } from './context/TradingContext.tsx';
 import { AdMobProvider, useAdMob } from './context/AdMobContext.tsx';
 import { AdBannerSlot } from './components/AdBannerSlot.tsx';
 import { HomeDashboard, type AppScreen } from './components/HomeDashboard.tsx';
-import { MarketScreen } from './components/MarketScreen.tsx';
+import {
+  BitcoinMarket,
+  CryptoMarket,
+  ForexMarket,
+  IndiaMarket,
+  UsMarket,
+} from './markets/index.ts';
 import { PortfolioScreen } from './components/PortfolioScreen.tsx';
 import { WatchlistScreen } from './components/WatchlistScreen.tsx';
 import { ProfileSettingsScreen } from './components/ProfileSettingsScreen.tsx';
 import { AssetDetailsPage } from './components/AssetDetailsPage.tsx';
 import { AuthModal, type AuthViewMode } from './components/AuthModal.tsx';
 import { AuthPage } from './components/AuthPage.tsx';
+import { LiveTickerStrip } from './components/LiveTickerStrip.tsx';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall.ts';
 import type { MarketAsset, MarketId } from './types/market.ts';
 import { formatInr } from './utils/formatters.ts';
@@ -48,6 +57,29 @@ const AppShell: React.FC = () => {
   const [authModalMode, setAuthModalMode] = useState<AuthViewMode | null>(null);
   const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, install } = usePWAInstall();
+  const [proDark, setProDark] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('sv360_theme');
+      if (saved === 'light') return false;
+      if (saved === 'dark') return true;
+      return true;
+    } catch {
+      return true;
+    }
+  });
+
+  React.useEffect(() => {
+    if (proDark) {
+      document.documentElement.classList.add('pro-dark');
+    } else {
+      document.documentElement.classList.remove('pro-dark');
+    }
+    try {
+      localStorage.setItem('sv360_theme', proDark ? 'dark' : 'light');
+    } catch {
+      // Ignore storage failures
+    }
+  }, [proDark]);
 
   const isAuthScreenActive = screen === 'login' || screen === 'register' || authModalMode !== null;
 
@@ -181,8 +213,21 @@ const AppShell: React.FC = () => {
             </button>
           </nav>
 
-          {/* Zone 3: Language Switch Shortcut + Auth / Balance Primary Action */}
-          <div className="flex items-center gap-2 shrink-0">
+          {/* Zone 3: Pro Dark/Light Theme Toggle + Language Switch + Auth / Balance */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setProDark((v) => !v)}
+              title={proDark ? 'Switch to Groww Light Mode' : 'Switch to Delta Dark Terminal'}
+              aria-label={proDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              className="min-w-[36px] min-h-[36px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 inline-flex items-center justify-center shrink-0 transition-colors"
+            >
+              {proDark ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4 text-blue-600" />
+              )}
+            </button>
             <button
               type="button"
               onClick={() => navigateTo('settings')}
@@ -286,32 +331,10 @@ const AppShell: React.FC = () => {
         </div>
       </header>
 
-      {/* Secondary Market Switcher Toolbar */}
-      {isMarketScreen && (
-        <div className="border-b border-slate-200 bg-slate-50">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            {MARKET_SUBTABS.map((tab) => {
-              const Icon = tab.icon;
-              const active = screen === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => navigateTo(tab.id)}
-                  className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {tab.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      {/* Live Scrolling Market Ticker Tape */}
+      {!isAuthScreenActive && <LiveTickerStrip onSelectAsset={openAssetDetails} />}
+
+      {/* Each of the 5 market apps renders its own unique branded app header & navigation */}
 
       {/* Main Content Canvas */}
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 md:pb-10">
@@ -328,12 +351,49 @@ const AppShell: React.FC = () => {
                 onSelectAsset={openAssetDetails}
               />
             )}
-            {isMarketScreen && (
-              <MarketScreen
-                key={screen}
-                marketId={screen}
+            {screen === 'india' && (
+              <IndiaMarket
                 onBack={() => navigateTo('home')}
                 onSelectAsset={openAssetDetails}
+                onOpenAuth={() => navigateTo('login')}
+                onSwitchMarket={(m) => navigateTo(m)}
+                onOpenGlobalSettings={() => navigateTo('settings')}
+              />
+            )}
+            {screen === 'us' && (
+              <UsMarket
+                onBack={() => navigateTo('home')}
+                onSelectAsset={openAssetDetails}
+                onOpenAuth={() => navigateTo('login')}
+                onSwitchMarket={(m) => navigateTo(m)}
+                onOpenGlobalSettings={() => navigateTo('settings')}
+              />
+            )}
+            {screen === 'bitcoin' && (
+              <BitcoinMarket
+                onBack={() => navigateTo('home')}
+                onSelectAsset={openAssetDetails}
+                onOpenAuth={() => navigateTo('login')}
+                onSwitchMarket={(m) => navigateTo(m)}
+                onOpenGlobalSettings={() => navigateTo('settings')}
+              />
+            )}
+            {screen === 'crypto' && (
+              <CryptoMarket
+                onBack={() => navigateTo('home')}
+                onSelectAsset={openAssetDetails}
+                onOpenAuth={() => navigateTo('login')}
+                onSwitchMarket={(m) => navigateTo(m)}
+                onOpenGlobalSettings={() => navigateTo('settings')}
+              />
+            )}
+            {screen === 'forex' && (
+              <ForexMarket
+                onBack={() => navigateTo('home')}
+                onSelectAsset={openAssetDetails}
+                onOpenAuth={() => navigateTo('login')}
+                onSwitchMarket={(m) => navigateTo(m)}
+                onOpenGlobalSettings={() => navigateTo('settings')}
               />
             )}
             {screen === 'portfolio' && (

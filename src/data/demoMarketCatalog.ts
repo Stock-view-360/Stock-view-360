@@ -69,6 +69,63 @@ export const DEMO_INDIA_INDICES: MarketIndex[] = [
   },
 ];
 
+export const DEMO_US_INDICES: MarketIndex[] = [
+  {
+    indexId: 'us_index_NASDAQ',
+    assetId: 'us_INDEX_NASDAQ',
+    symbol: 'NASDAQ',
+    name: 'NASDAQ Composite',
+    market: 'us',
+    nativeCurrency: 'USD',
+    exchange: 'NASDAQ',
+    value: 19622.40,
+    pointsChange: 184.60,
+    changePercent: 0.95,
+    dayHigh: 19690.10,
+    dayLow: 19450.25,
+    prevClose: 19437.80,
+    dataSource: 'demo',
+    quoteStatus: 'demo',
+    isSimulatedIndex: true,
+  },
+  {
+    indexId: 'us_index_SP500',
+    assetId: 'us_INDEX_SP500',
+    symbol: 'SP500',
+    name: 'S&P 500',
+    market: 'us',
+    nativeCurrency: 'USD',
+    exchange: 'S&P',
+    value: 6042.15,
+    pointsChange: 28.40,
+    changePercent: 0.47,
+    dayHigh: 6058.80,
+    dayLow: 6012.30,
+    prevClose: 6013.75,
+    dataSource: 'demo',
+    quoteStatus: 'demo',
+    isSimulatedIndex: true,
+  },
+  {
+    indexId: 'us_index_DOWJONES',
+    assetId: 'us_INDEX_DOWJONES',
+    symbol: 'DOWJONES',
+    name: 'DOW JONES',
+    market: 'us',
+    nativeCurrency: 'USD',
+    exchange: 'NYSE',
+    value: 43812.65,
+    pointsChange: -94.20,
+    changePercent: -0.21,
+    dayHigh: 43940.00,
+    dayLow: 43710.40,
+    prevClose: 43906.85,
+    dataSource: 'demo',
+    quoteStatus: 'demo',
+    isSimulatedIndex: true,
+  },
+];
+
 function makeIndiaStock(
   symbol: string,
   name: string,
@@ -398,7 +455,6 @@ function makeCryptoCoin(
 }
 
 export const DEMO_CRYPTO_LIST: MarketAsset[] = [
-  { ...DEMO_BITCOIN, assetId: 'crypto_BTC', market: 'crypto' },
   makeCryptoCoin('ETH', 'Ethereum', 'ethereum', 'Layer 1', 3845.20, 2.19, '$24.1B', '$463B'),
   makeCryptoCoin('SOL', 'Solana', 'solana', 'Layer 1', 224.80, -1.81, '$5.8B', '$107B'),
   makeCryptoCoin('XRP', 'XRP (Ripple)', 'ripple', 'Payments & Meme', 2.38, 4.85, '$7.2B', '$136B'),
@@ -450,6 +506,7 @@ export function generateDeterministicSeries(
     '1m': 60,
     '5m': 60,
     '15m': 60,
+    '30m': 60,
     '1h': 60,
     '4h': 60,
     '1D': 60,
@@ -462,6 +519,7 @@ export function generateDeterministicSeries(
     '1m': 60 * 1000,
     '5m': 5 * 60 * 1000,
     '15m': 15 * 60 * 1000,
+    '30m': 30 * 60 * 1000,
     '1h': 60 * 60 * 1000,
     '4h': 4 * 60 * 60 * 1000,
     '1D': 24 * 60 * 60 * 1000,
@@ -480,7 +538,7 @@ export function generateDeterministicSeries(
     seed = (seed * 31 + symbol.charCodeAt(i)) % 100000;
   }
   const volatility =
-    timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '1h' || timeframe === '4h'
+    timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '30m' || timeframe === '1h' || timeframe === '4h'
       ? 0.008
       : timeframe === '1D'
         ? 0.015
@@ -507,7 +565,7 @@ export function generateDeterministicSeries(
     rawCloses.push(Math.max(val, currentPrice * 0.15));
   }
 
-  const isIntraday = timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '1h' || timeframe === '4h';
+  const isIntraday = timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '30m' || timeframe === '1h' || timeframe === '4h';
   const points: ChartPoint[] = [];
   for (let i = 0; i < count; i++) {
     const ts = now - (count - 1 - i) * stepMs;

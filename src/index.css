@@ -36,3 +36,150 @@
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Live scrolling market ticker tape */
+@keyframes sv360-ticker-scroll {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.sv360-ticker-track {
+  display: flex;
+  width: max-content;
+  animation: sv360-ticker-scroll 34s linear infinite;
+}
+
+.sv360-ticker-wrap:hover .sv360-ticker-track,
+.sv360-ticker-wrap:active .sv360-ticker-track {
+  animation-play-state: paused;
+}
+
+/* Pro Trading Dark Terminal Mode (Delta Exchange / TradingView style) */
+html.pro-dark,
+html.pro-dark body {
+  background-color: #0b0e11;
+  color: #e2e8f0;
+}
+
+html.pro-dark .bg-white,
+html.pro-dark .bg-white\/95 {
+  background-color: #131722 !important;
+}
+
+html.pro-dark .bg-slate-50,
+html.pro-dark .bg-slate-50\/60,
+html.pro-dark .bg-slate-50\/70 {
+  background-color: #0f131a !important;
+}
+
+html.pro-dark .bg-slate-100 {
+  background-color: #1c222e !important;
+}
+
+html.pro-dark .bg-slate-200 {
+  background-color: #262e3d !important;
+}
+
+html.pro-dark .border-slate-100,
+html.pro-dark .border-slate-200,
+html.pro-dark .border-slate-300 {
+  border-color: #262d3d !important;
+}
+
+html.pro-dark .divide-slate-100 > :not(:first-child) {
+  border-color: #1f2533 !important;
+}
+
+html.pro-dark .text-slate-900 {
+  color: #f8fafc !important;
+}
+
+html.pro-dark .text-slate-800 {
+  color: #e2e8f0 !important;
+}
+
+html.pro-dark .text-slate-700 {
+  color: #cbd5e1 !important;
+}
+
+html.pro-dark .text-slate-600 {
+  color: #94a3b8 !important;
+}
+
+html.pro-dark .text-slate-500 {
+  color: #7c8b9e !important;
+}
+
+html.pro-dark input,
+html.pro-dark select,
+html.pro-dark textarea {
+  background-color: #0f131a !important;
+  color: #f8fafc !important;
+  border-color: #2d3748 !important;
+}
+
+html.pro-dark .hover\:bg-slate-50:hover,
+html.pro-dark .hover\:bg-slate-100:hover,
+html.pro-dark .hover\:bg-white:hover {
+  background-color: #1e2433 !important;
+}
+
+html.pro-dark .bg-blue-50,
+html.pro-dark .bg-blue-50\/70,
+html.pro-dark .bg-blue-50\/60,
+html.pro-dark .bg-blue-50\/50 {
+  background-color: rgba(41, 98, 255, 0.14) !important;
+}
+
+html.pro-dark .border-blue-100,
+html.pro-dark .border-blue-200 {
+  border-color: rgba(59, 130, 246, 0.35) !important;
+}
+
+html.pro-dark .text-blue-900,
+html.pro-dark .text-blue-700 {
+  color: #60a5fa !important;
+}
+
+html.pro-dark .bg-emerald-50 {
+  background-color: rgba(8, 153, 129, 0.16) !important;
+}
+
+html.pro-dark .border-emerald-200 {
+  border-color: rgba(8, 153, 129, 0.38) !important;
+}
+
+html.pro-dark .text-emerald-800,
+html.pro-dark .text-emerald-700 {
+  color: #34d399 !important;
+}
+
+html.pro-dark .bg-red-50 {
+  background-color: rgba(242, 54, 69, 0.16) !important;
+}
+
+html.pro-dark .border-red-200 {
+  border-color: rgba(242, 54, 69, 0.38) !important;
+}
+
+html.pro-dark .text-red-800,
+html.pro-dark .text-red-700 {
+  color: #f87171 !important;
+}
+
+html.pro-dark .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.14) !important;
+}
+
+html.pro-dark .border-amber-200 {
+  border-color: rgba(245, 158, 11, 0.35) !important;
+}
+
+html.pro-dark .text-amber-900,
+html.pro-dark .text-amber-800 {
+  color: #fcd34d !important;
+}

@@ -28,6 +28,7 @@ import {
   translateQuoteStatus,
 } from '../utils/formatters.ts';
 import { InteractiveChart } from './InteractiveChart.tsx';
+import { GrowwDeltaPanels } from './GrowwDeltaPanels.tsx';
 import { DemoTradeModal } from './DemoTradeModal.tsx';
 import { ClosePositionModal } from './ClosePositionModal.tsx';
 import { EditSlTpModal } from './EditSlTpModal.tsx';
@@ -154,7 +155,7 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 pb-36 md:pb-0">
       {/* Top Navigation & Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
@@ -358,7 +359,7 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
         currency={chartCurrency}
         asset={asset}
         valueFormat={asset.isSimulatedIndex ? 'index' : 'currency'}
-        timeframes={['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+        timeframes={['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
         height={380}
         assetName={asset.name}
         livePrice={
@@ -379,6 +380,16 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
         onSell={(prefill) => {
           setTradePrefill(prefill);
           setTradeSide('SELL');
+        }}
+      />
+
+      {/* Groww Overview & SIP + Delta Futures & Depth + Practice Option Chain */}
+      <GrowwDeltaPanels
+        asset={asset}
+        hasPrice={hasPrice}
+        onSelectLimitPrice={(side, priceNative) => {
+          setTradePrefill({ orderType: 'LIMIT', limitPriceNative: priceNative });
+          setTradeSide(side);
         }}
       />
 
@@ -566,6 +577,32 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
           position={openPos}
           onClose={() => setShowSlTpModal(false)}
         />
+      )}
+
+      {/* Sticky Mobile Groww / Delta Style Bottom BUY / SELL Action Bar */}
+      {hasPrice && (
+        <div className="md:hidden fixed bottom-16 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-3 py-2.5 flex items-center gap-2.5 shadow-lg">
+          <button
+            type="button"
+            onClick={() => {
+              setTradePrefill(undefined);
+              setTradeSide('SELL');
+            }}
+            className="flex-1 min-h-[46px] rounded-xl bg-[#F23645] hover:bg-[#d82a39] text-white text-sm font-extrabold transition-colors"
+          >
+            {t('demoSell')}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTradePrefill(undefined);
+              setTradeSide('BUY');
+            }}
+            className="flex-1 min-h-[46px] rounded-xl bg-[#089981] hover:bg-[#07826d] text-white text-sm font-extrabold transition-colors"
+          >
+            {t('demoBuy')}
+          </button>
+        </div>
       )}
     </div>
   );

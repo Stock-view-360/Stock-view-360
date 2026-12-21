@@ -34,6 +34,11 @@ import {
   translateMarketName,
   translateQuoteStatus,
 } from '../utils/formatters.ts';
+import {
+  addSimulatedStopOrder,
+  calcLiquidationPrice,
+  setTrailingStop,
+} from '../lib/proTradingExtras.ts';
 
 interface DemoTradeModalProps {
   asset: MarketAsset;
@@ -92,7 +97,12 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
   }, [allAssetsMap, safeId, asset]);
 
   const [side, setSide] = useState<'BUY' | 'SELL'>(initialSide);
-  const [orderType, setOrderType] = useState<OrderType>(prefill?.orderType || 'MARKET');
+  const [orderMode, setOrderMode] = useState<'MARKET' | 'LIMIT' | 'STOP'>(
+    prefill?.orderType || 'MARKET'
+  );
+  const orderType: OrderType = orderMode === 'LIMIT' ? 'LIMIT' : 'MARKET';
+  const [leverage, setLeverage] = useState<number>(1);
+  const [trailingPctInput, setTrailingPctInput] = useState<string>('');
   const [limitPriceInput, setLimitPriceInput] = useState<string>(() =>
     prefill?.limitPriceNative && prefill.limitPriceNative > 0
       ? formatChartPriceInput(prefill.limitPriceNative, liveAsset.market)
@@ -243,16 +253,17 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
   }, [liveAsset.nativeCurrency, liveAsset.priceInr, liveAsset.priceNative]);
 
   const parsedLimitNative = Number(limitPriceInput);
+  const isPriceMode = orderMode === 'LIMIT' || orderMode === 'STOP';
   const isValidLimit =
-    orderType === 'MARKET' || (Number.isFinite(parsedLimitNative) && parsedLimitNative > 0);
+    orderMode === 'MARKET' || (Number.isFinite(parsedLimitNative) && parsedLimitNative > 0);
 
   const effectiveUnitPriceNative =
-    orderType === 'LIMIT' && Number.isFinite(parsedLimitNative) && parsedLimitNative > 0
+    isPriceMode && Number.isFinite(parsedLimitNative) && parsedLimitNative > 0
       ? parsedLimitNative
       : liveAsset.priceNative;
 
   const effectiveUnitPriceInr =
-    orderType === 'LIMIT' && Number.isFinite(parsedLimitNative) && parsedLimitNative > 0
+    isPriceMode && Number.isFinite(parsedLimitNative) && parsedLimitNative > 0
       ? Number((parsedLimitNative * fxMultiplier).toFixed(4))
       : liveAsset.priceInr;
 
@@ -265,10 +276,32 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
     isValidQty && effectiveUnitPriceInr > 0
       ? Number((parsedQty * effectiveUnitPriceInr).toFixed(2))
       : 0;
+  const simMarginInr = leverage > 0 ? Number((orderTotalInr / leverage).toFixed(2)) : orderTotalInr;
   const quoteBadge = translateQuoteStatus(t, liveAsset.quoteStatus, liveAsset.dataSource);
 
   const parsedSlNative = stopLossInput.trim() ? Number(stopLossInput.trim()) : null;
   const parsedTpNative = takeProfitInput.trim() ? Number(takeProfitInput.trim()) : null;
+  const parsedTrailPct = trailingPctInput.trim() ? Number(trailingPctInput.trim()) : 0;
+  const validTrailPct = Number.isFinite(parsedTrailPct) && parsedTrailPct > 0 && parsedTrailPct <= 50 ? parsedTrailPct : 0;
+  const simLiquidationNative = useMemo(
+    () => calcLiquidationPrice(side, effectiveUnitPriceNative, leverage),
+    [side, effectiveUnitPriceNative, leverage]
+  );
+  const simLiqDistancePct =
+    simLiquidationNative && effectiveUnitPriceNative > 0
+      ? (Math.abs(effectiveUnitPriceNative - simLiquidationNative) / effectiveUnitPriceNative) * 100
+      : null;
+  const estimatedSlRiskInr = useMemo(() => {
+    if (!parsedSlNative || !Number.isFinite(parsedSlNative) || !isValidQty || effectiveUnitPriceNative <= 0) {
+      return null;
+    }
+    const diffNative = Math.abs(effectiveUnitPriceNative - parsedSlNative);
+    return Number((diffNative * parsedQty * fxMultiplier).toFixed(2));
+  }, [parsedSlNative, isValidQty, effectiveUnitPriceNative, parsedQty, fxMultiplier]);
+  const estimatedSlRiskPct =
+    estimatedSlRiskInr !== null && account.virtualBalanceInr > 0
+      ? (estimatedSlRiskInr / account.virtualBalanceInr) * 100
+      : null;
 
   // Determine exact position lifecycle action & resultant side
   const positionIntent = useMemo((): {
@@ -402,16 +435,20 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
   const handleSideChange = (nextSide: 'BUY' | 'SELL') => {
     setSide(nextSide);
     setFeedback(null);
-    if (orderType === 'LIMIT') {
+    if (orderMode === 'LIMIT') {
       setLimitPriceInput(formatLimitDefault(liveAsset, nextSide === 'BUY' ? 0.98 : 1.02));
+    } else if (orderMode === 'STOP') {
+      setLimitPriceInput(formatLimitDefault(liveAsset, nextSide === 'BUY' ? 1.02 : 0.98));
     }
   };
 
-  const handleOrderTypeChange = (nextType: OrderType) => {
-    setOrderType(nextType);
+  const handleOrderModeChange = (nextMode: 'MARKET' | 'LIMIT' | 'STOP') => {
+    setOrderMode(nextMode);
     setFeedback(null);
-    if (nextType === 'LIMIT') {
+    if (nextMode === 'LIMIT') {
       setLimitPriceInput(formatLimitDefault(liveAsset, side === 'BUY' ? 0.98 : 1.02));
+    } else if (nextMode === 'STOP') {
+      setLimitPriceInput(formatLimitDefault(liveAsset, side === 'BUY' ? 1.02 : 0.98));
     }
   };
 
@@ -492,6 +529,34 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
     setSubmitting(true);
     setFeedback(null);
     try {
+      if (orderMode === 'STOP') {
+        const stopCurrency: 'INR' | 'USD' | 'FX' =
+          liveAsset.market === 'forex'
+            ? 'FX'
+            : liveAsset.nativeCurrency === 'USD'
+              ? 'USD'
+              : 'INR';
+        addSimulatedStopOrder({
+          market: liveAsset.market,
+          assetId: safeId,
+          symbol: liveAsset.symbol,
+          name: liveAsset.name,
+          side,
+          quantity: parsedQty,
+          triggerPrice: parsedLimitNative,
+          leverage,
+          currency: stopCurrency,
+          trailingPercent: validTrailPct > 0 ? validTrailPct : null,
+        });
+        setLastOrderStatus('PENDING');
+        setFeedback({
+          ok: true,
+          message: `Demo STOP ${side} placed: ${parsedQty} ${liveAsset.symbol} triggers @ ${formatNativeAssetPrice({ ...liveAsset, priceNative: parsedLimitNative })} (${leverage}x simulated). View under History → Stop Orders.`,
+        });
+        setStep('done');
+        return;
+      }
+
       const result = await executeDemoOrder(liveAsset, side, parsedQty, {
         orderType,
         limitPriceNative: orderType === 'LIMIT' ? parsedLimitNative : undefined,
@@ -499,26 +564,39 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
         takeProfitNative: parsedTpNative,
       });
       if (result.ok) {
+        if (validTrailPct > 0 && orderMode === 'MARKET') {
+          setTrailingStop(
+            safeId,
+            liveAsset.market,
+            liveAsset.symbol,
+            positionIntent.resultSide,
+            effectiveUnitPriceNative,
+            validTrailPct
+          );
+        }
         const resultingStatus: OrderStatus =
           result.status || (orderType === 'LIMIT' ? 'PENDING' : 'EXECUTED');
         setLastOrderStatus(resultingStatus);
         setFeedback({
           ok: true,
           message:
-            result.message ||
-            (resultingStatus === 'PENDING'
-              ? t('pendingOrderSuccessMsg', {
-                  side: side === 'BUY' ? t('demoBuy') : t('demoSell'),
-                  qty: parsedQty,
-                  symbol: liveAsset.symbol,
-                  price: formatInr(effectiveUnitPriceInr),
-                })
-              : t('orderSuccessMsg', {
-                  side: side === 'BUY' ? t('demoBuy') : t('demoSell'),
-                  qty: parsedQty,
-                  symbol: liveAsset.symbol,
-                  price: formatInr(effectiveUnitPriceInr),
-                })),
+            (result.message ||
+              (resultingStatus === 'PENDING'
+                ? t('pendingOrderSuccessMsg', {
+                    side: side === 'BUY' ? t('demoBuy') : t('demoSell'),
+                    qty: parsedQty,
+                    symbol: liveAsset.symbol,
+                    price: formatInr(effectiveUnitPriceInr),
+                  })
+                : t('orderSuccessMsg', {
+                    side: side === 'BUY' ? t('demoBuy') : t('demoSell'),
+                    qty: parsedQty,
+                    symbol: liveAsset.symbol,
+                    price: formatInr(effectiveUnitPriceInr),
+                  }))) +
+            (validTrailPct > 0 && orderMode === 'MARKET'
+              ? ` · Trailing SL ${validTrailPct}% armed.`
+              : ''),
         });
         setStep('done');
       } else {
@@ -537,7 +615,11 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
   };
 
   const statusBadgeText =
-    orderType === 'LIMIT' ? t('statusPending') : t('statusExecuted');
+    orderMode === 'STOP'
+      ? 'STOP PENDING (SIM)'
+      : orderMode === 'LIMIT'
+        ? t('statusPending')
+        : t('statusExecuted');
 
   return (
     <div className="fixed inset-0 z-[70] bg-slate-900/50 backdrop-blur-xs flex items-end md:items-center justify-center p-0 md:p-4">
@@ -989,15 +1071,15 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                 </span>
               </div>
 
-              {/* Order Type Selector: Market (Instant) vs Limit (Pending) */}
+              {/* Order Type Selector: Market / Limit / Stop */}
               <div className="space-y-1.5">
                 <div className="text-xs font-semibold text-slate-700">{t('orderTypeLabel')}</div>
-                <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
+                <div className="grid grid-cols-3 gap-1.5 p-1 bg-slate-100 rounded-xl">
                   <button
                     type="button"
-                    onClick={() => handleOrderTypeChange('MARKET')}
+                    onClick={() => handleOrderModeChange('MARKET')}
                     className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
-                      orderType === 'MARKET'
+                      orderMode === 'MARKET'
                         ? 'bg-white text-blue-700 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
@@ -1006,14 +1088,25 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => handleOrderTypeChange('LIMIT')}
+                    onClick={() => handleOrderModeChange('LIMIT')}
                     className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
-                      orderType === 'LIMIT'
+                      orderMode === 'LIMIT'
                         ? 'bg-white text-blue-700 shadow-xs'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
                     {t('limitOrderLabel')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleOrderModeChange('STOP')}
+                    className={`min-h-[38px] rounded-lg text-xs font-bold transition-colors ${
+                      orderMode === 'STOP'
+                        ? 'bg-white text-amber-700 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Stop
                   </button>
                 </div>
               </div>
@@ -1065,14 +1158,27 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                 </div>
               </div>
 
-              {/* Limit Price Input (shown when Limit Order selected) */}
-              {orderType === 'LIMIT' && (
-                <div className="space-y-2 rounded-xl border border-blue-200 bg-blue-50/50 p-3.5">
+              {/* Limit / Stop Trigger Price Input */}
+              {isPriceMode && (
+                <div
+                  className={`space-y-2 rounded-xl border p-3.5 ${
+                    orderMode === 'STOP'
+                      ? 'border-amber-200 bg-amber-50/50'
+                      : 'border-blue-200 bg-blue-50/50'
+                  }`}
+                >
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="demo-limit-price" className="text-xs font-semibold text-slate-800">
-                      {t('limitPriceLabel', { currency: liveAsset.nativeCurrency })}
+                      {orderMode === 'STOP'
+                        ? `Stop Trigger Price (${liveAsset.nativeCurrency})`
+                        : t('limitPriceLabel', { currency: liveAsset.nativeCurrency })}
                     </label>
-                    <span className="text-[11px] font-mono tabular-nums text-blue-700" dir="ltr">
+                    <span
+                      className={`text-[11px] font-mono tabular-nums ${
+                        orderMode === 'STOP' ? 'text-amber-700' : 'text-blue-700'
+                      }`}
+                      dir="ltr"
+                    >
                       ≈ {formatInr(effectiveUnitPriceInr)}
                     </span>
                   </div>
@@ -1089,19 +1195,33 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                     className="w-full h-11 px-3.5 rounded-xl border border-slate-300 bg-white text-sm font-mono tabular-nums font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
                   />
                   <div className="grid grid-cols-4 gap-1.5">
-                    {(side === 'BUY'
-                      ? [
-                          { label: '-5%', f: 0.95 },
-                          { label: '-2%', f: 0.98 },
-                          { label: '-1%', f: 0.99 },
-                          { label: 'LTP', f: 1 },
-                        ]
-                      : [
-                          { label: 'LTP', f: 1 },
-                          { label: '+1%', f: 1.01 },
-                          { label: '+2%', f: 1.02 },
-                          { label: '+5%', f: 1.05 },
-                        ]
+                    {(orderMode === 'STOP'
+                      ? side === 'BUY'
+                        ? [
+                            { label: 'LTP', f: 1 },
+                            { label: '+1%', f: 1.01 },
+                            { label: '+2%', f: 1.02 },
+                            { label: '+5%', f: 1.05 },
+                          ]
+                        : [
+                            { label: '-5%', f: 0.95 },
+                            { label: '-2%', f: 0.98 },
+                            { label: '-1%', f: 0.99 },
+                            { label: 'LTP', f: 1 },
+                          ]
+                      : side === 'BUY'
+                        ? [
+                            { label: '-5%', f: 0.95 },
+                            { label: '-2%', f: 0.98 },
+                            { label: '-1%', f: 0.99 },
+                            { label: 'LTP', f: 1 },
+                          ]
+                        : [
+                            { label: 'LTP', f: 1 },
+                            { label: '+1%', f: 1.01 },
+                            { label: '+2%', f: 1.02 },
+                            { label: '+5%', f: 1.05 },
+                          ]
                     ).map((preset) => (
                       <button
                         key={preset.label}
@@ -1113,8 +1233,14 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                       </button>
                     ))}
                   </div>
-                  <p className="text-[11px] text-blue-900 leading-relaxed">
-                    {side === 'BUY' ? t('limitPriceHintBuy') : t('limitPriceHintSell')}
+                  <p className="text-[11px] text-slate-700 leading-relaxed">
+                    {orderMode === 'STOP'
+                      ? side === 'BUY'
+                        ? 'Simulated Stop-Buy triggers when live price rises to or above this level (demo only).'
+                        : 'Simulated Stop-Sell triggers when live price drops to or below this level (demo only).'
+                      : side === 'BUY'
+                        ? t('limitPriceHintBuy')
+                        : t('limitPriceHintSell')}
                   </p>
                 </div>
               )}
@@ -1167,6 +1293,32 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                     </button>
                   ))}
                 </div>
+                {/* Groww-style quick INR amount chips */}
+                {!isClosingLongOnly && effectiveUnitPriceInr > 0 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-0.5">
+                    <span className="text-[10px] font-semibold text-slate-500 shrink-0">Quick ₹:</span>
+                    {[5000, 10000, 25000, 50000, 100000].map((amt) => (
+                      <button
+                        key={amt}
+                        type="button"
+                        onClick={() => {
+                          const capped = Math.min(amt, account.virtualBalanceInr);
+                          const rawQty = capped / effectiveUnitPriceInr;
+                          const isCryptoLike =
+                            liveAsset.market === 'bitcoin' || liveAsset.market === 'crypto';
+                          const formatted = isCryptoLike
+                            ? rawQty.toFixed(4)
+                            : String(Math.max(1, Math.floor(rawQty)));
+                          setQtyInput(formatted);
+                          setFeedback(null);
+                        }}
+                        className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-[11px] font-bold text-emerald-800 whitespace-nowrap shrink-0 transition-colors"
+                      >
+                        ₹{amt >= 100000 ? `${amt / 100000}L` : `${amt / 1000}K`}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Stop Loss & Take Profit Collapsible Section */}
@@ -1229,9 +1381,178 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                         />
                       </div>
                     </div>
+                    {/* Delta-style 1-tap SL % & TP % presets */}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div className="flex items-center gap-1 flex-wrap">
+                        <span className="text-[10px] font-semibold text-red-600 me-0.5">SL:</span>
+                        {[1, 2, 5].map((pct) => {
+                          const factor =
+                            positionIntent.resultSide === 'LONG' ? 1 - pct / 100 : 1 + pct / 100;
+                          return (
+                            <button
+                              key={`sl-${pct}`}
+                              type="button"
+                              onClick={() => {
+                                const target = effectiveUnitPriceNative * factor;
+                                setStopLossInput(formatChartPriceInput(target, liveAsset.market));
+                                setFeedback(null);
+                              }}
+                              className="px-2 py-0.5 rounded bg-red-50 hover:bg-red-100 border border-red-200 text-[10px] font-bold text-red-700"
+                            >
+                              {positionIntent.resultSide === 'LONG' ? `-${pct}%` : `+${pct}%`}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center gap-1 flex-wrap">
+                        <span className="text-[10px] font-semibold text-emerald-700 me-0.5">TP:</span>
+                        {[2, 5, 10].map((pct) => {
+                          const factor =
+                            positionIntent.resultSide === 'LONG' ? 1 + pct / 100 : 1 - pct / 100;
+                          return (
+                            <button
+                              key={`tp-${pct}`}
+                              type="button"
+                              onClick={() => {
+                                const target = effectiveUnitPriceNative * factor;
+                                setTakeProfitInput(formatChartPriceInput(target, liveAsset.market));
+                                setFeedback(null);
+                              }}
+                              className="px-2 py-0.5 rounded bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-[10px] font-bold text-emerald-700"
+                            >
+                              {positionIntent.resultSide === 'LONG' ? `+${pct}%` : `-${pct}%`}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                    {parsedSlNative &&
+                      parsedTpNative &&
+                      parsedSlNative > 0 &&
+                      parsedTpNative > 0 &&
+                      Math.abs(effectiveUnitPriceNative - parsedSlNative) > 0 && (
+                        <div className="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-between text-[11px] font-mono">
+                          <span className="text-slate-600 font-sans font-semibold">Risk : Reward</span>
+                          <span className="font-extrabold text-blue-700">
+                            1 :{' '}
+                            {(
+                              Math.abs(parsedTpNative - effectiveUnitPriceNative) /
+                              Math.abs(effectiveUnitPriceNative - parsedSlNative)
+                            ).toFixed(2)}
+                          </span>
+                        </div>
+                      )}
+                    {/* Trailing Stop Loss % (Simulated) */}
+                    <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label htmlFor="order-trail-input" className="text-[11px] font-semibold text-slate-700">
+                          Trailing Stop Loss (%)
+                        </label>
+                        {validTrailPct > 0 && (
+                          <span className="text-[10px] font-mono font-bold text-amber-700">
+                            Init SL ≈{' '}
+                            {formatNativeAssetPrice({
+                              ...liveAsset,
+                              priceNative:
+                                positionIntent.resultSide === 'LONG'
+                                  ? effectiveUnitPriceNative * (1 - validTrailPct / 100)
+                                  : effectiveUnitPriceNative * (1 + validTrailPct / 100),
+                            })}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        {[0, 0.5, 1, 2, 5].map((pct) => {
+                          const isActive = (pct === 0 && !trailingPctInput) || Number(trailingPctInput) === pct;
+                          return (
+                            <button
+                              key={`trail-${pct}`}
+                              type="button"
+                              onClick={() => setTrailingPctInput(pct === 0 ? '' : String(pct))}
+                              className={`px-2 py-1 rounded-md border text-[10.5px] font-bold transition-colors ${
+                                isActive
+                                  ? 'bg-amber-500 text-white border-amber-500'
+                                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                              }`}
+                            >
+                              {pct === 0 ? 'Off' : `${pct}%`}
+                            </button>
+                          );
+                        })}
+                        <input
+                          id="order-trail-input"
+                          type="number"
+                          step="0.1"
+                          min="0"
+                          max="50"
+                          value={trailingPctInput}
+                          onChange={(e) => setTrailingPctInput(e.target.value)}
+                          placeholder="Custom"
+                          className="w-20 h-7 px-2 rounded-md border border-slate-300 bg-white text-[11px] font-mono text-slate-900"
+                        />
+                      </div>
+                    </div>
+
                     <p className="text-[11px] text-slate-500">
                       {positionIntent.resultSide === 'LONG' ? t('slLongHint') : t('slShortHint')}
                     </p>
+                  </div>
+                )}
+              </div>
+
+              {/* Demo Leverage & Risk Management Simulator */}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-slate-800">
+                    Demo Leverage &amp; Risk Simulator
+                  </span>
+                  <span className="text-[11px] font-mono font-extrabold text-blue-700">
+                    {leverage}x
+                  </span>
+                </div>
+                <div className="grid grid-cols-7 gap-1">
+                  {[1, 2, 5, 10, 20, 50, 100].map((lev) => (
+                    <button
+                      key={lev}
+                      type="button"
+                      onClick={() => setLeverage(lev)}
+                      className={`py-1.5 rounded-lg text-[10.5px] font-mono font-bold transition-colors border ${
+                        leverage === lev
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {lev}x
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-2 gap-2 text-[11px] pt-1">
+                  <div className="p-2 rounded-lg bg-white border border-slate-200">
+                    <div className="text-[10px] text-slate-500">Sim. Margin ({leverage}x)</div>
+                    <div className="font-mono font-bold text-slate-900 mt-0.5" dir="ltr">
+                      {formatInr(simMarginInr)}
+                    </div>
+                  </div>
+                  <div className="p-2 rounded-lg bg-white border border-slate-200">
+                    <div className="text-[10px] text-slate-500">Est. Liquidation</div>
+                    <div className="font-mono font-bold text-red-600 mt-0.5" dir="ltr">
+                      {simLiquidationNative
+                        ? `${formatNativeAssetPrice({ ...liveAsset, priceNative: simLiquidationNative })}`
+                        : 'None (1x)'}
+                    </div>
+                    {simLiqDistancePct !== null && (
+                      <div className="text-[9.5px] text-slate-500 font-mono">
+                        {simLiqDistancePct.toFixed(2)}% away
+                      </div>
+                    )}
+                  </div>
+                </div>
+                {estimatedSlRiskInr !== null && estimatedSlRiskPct !== null && (
+                  <div className="px-2.5 py-1.5 rounded-lg bg-red-50/70 border border-red-200 flex items-center justify-between text-[11px]">
+                    <span className="text-red-800 font-semibold">Risk at SL</span>
+                    <span className="font-mono font-bold text-red-700" dir="ltr">
+                      -{formatInr(estimatedSlRiskInr)} ({estimatedSlRiskPct.toFixed(2)}% of wallet)
+                    </span>
                   </div>
                 )}
               </div>
@@ -1289,18 +1610,22 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                 type="submit"
                 disabled={!isValidQty || !isValidLimit}
                 className={`w-full min-h-[48px] rounded-xl text-sm font-bold text-white shadow-sm transition-colors disabled:opacity-50 ${
-                  side === 'BUY'
-                    ? 'bg-emerald-600 hover:bg-emerald-700'
-                    : 'bg-red-600 hover:bg-red-700'
+                  orderMode === 'STOP'
+                    ? 'bg-amber-600 hover:bg-amber-700'
+                    : side === 'BUY'
+                      ? 'bg-emerald-600 hover:bg-emerald-700'
+                      : 'bg-red-600 hover:bg-red-700'
                 }`}
               >
-                {orderType === 'LIMIT'
-                  ? side === 'BUY'
-                    ? t('placeLimitBuy', { total: formatInr(orderTotalInr) })
-                    : t('placeLimitSell', { total: formatInr(orderTotalInr) })
-                  : side === 'BUY'
-                    ? t('reviewDemoBuy', { total: formatInr(orderTotalInr) })
-                    : t('reviewDemoSell', { total: formatInr(orderTotalInr) })}
+                {orderMode === 'STOP'
+                  ? `Review Stop ${side} (${formatInr(orderTotalInr)})`
+                  : orderMode === 'LIMIT'
+                    ? side === 'BUY'
+                      ? t('placeLimitBuy', { total: formatInr(orderTotalInr) })
+                      : t('placeLimitSell', { total: formatInr(orderTotalInr) })
+                    : side === 'BUY'
+                      ? t('reviewDemoBuy', { total: formatInr(orderTotalInr) })
+                      : t('reviewDemoSell', { total: formatInr(orderTotalInr) })}
               </button>
             </form>
           )}
@@ -1318,7 +1643,11 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                 <div className="flex items-center justify-between">
                   <span className="text-slate-500">{t('orderTypeLabel')}</span>
                   <span className="font-bold text-slate-900">
-                    {orderType === 'LIMIT' ? t('limitOrderLabel') : t('marketOrderLabel')}
+                    {orderMode === 'STOP'
+                      ? `STOP (${leverage}x sim)`
+                      : orderMode === 'LIMIT'
+                        ? `${t('limitOrderLabel')} (${leverage}x sim)`
+                        : `${t('marketOrderLabel')} (${leverage}x sim)`}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">

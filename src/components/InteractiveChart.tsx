@@ -14,6 +14,7 @@ import {
   Minus,
   Moon,
   MousePointer2,
+  MoveVertical,
   PencilRuler,
   Percent,
   Plus,
@@ -98,11 +99,16 @@ interface InteractiveChartProps {
   liveUpdatedAt?: string;
   assetName?: string;
   compact?: boolean;
+  initialTimeframe?: ChartTimeframe;
+  initialShowMA?: boolean;
+  initialShowVolume?: boolean;
+  initialShowRSI?: boolean;
+  initialShowMACD?: boolean;
   onBuy?: (prefill?: ChartPrefillPayload) => void;
   onSell?: (prefill?: ChartPrefillPayload) => void;
 }
 
-const DEFAULT_TIMEFRAMES: ChartTimeframe[] = ['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y'];
+const DEFAULT_TIMEFRAMES: ChartTimeframe[] = ['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y'];
 
 const BULL_COLOR = '#089981';
 const BEAR_COLOR = '#F23645';
@@ -165,6 +171,7 @@ const DEFAULT_TF_MS: Record<ChartTimeframe, number> = {
   '1m': 60_000,
   '5m': 5 * 60_000,
   '15m': 15 * 60_000,
+  '30m': 30 * 60_000,
   '1h': 60 * 60_000,
   '4h': 4 * 60 * 60_000,
   '1D': 86_400_000,
@@ -206,7 +213,7 @@ function formatProjectedTimeLabel(
   marketId: MarketId
 ): string {
   const d = new Date(tsMs);
-  const isIntraday = ['1m', '5m', '15m', '1h', '4h'].includes(timeframe);
+  const isIntraday = ['1m', '5m', '15m', '30m', '1h', '4h'].includes(timeframe);
   const timeZone =
     marketId === 'india' ? 'Asia/Kolkata' : marketId === 'us' ? 'America/New_York' : 'UTC';
   const locale = marketId === 'us' ? 'en-US' : 'en-IN';
@@ -228,6 +235,41 @@ function formatProjectedTimeLabel(
   });
 }
 
+function formatCandleCountdown(nowMs: number, timeframe: ChartTimeframe): string {
+  const tfMs = DEFAULT_TF_MS[timeframe] || 60_000;
+  const remMs = Math.max(0, tfMs - (nowMs % tfMs));
+  const totalSec = Math.floor(remMs / 1000);
+  const days = Math.floor(totalSec / 86_400);
+  const hrs = Math.floor((totalSec % 86_400) / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
+  const secs = totalSec % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (days > 0) return `${days}d ${pad(hrs)}:${pad(mins)}`;
+  if (hrs > 0 || timeframe === '1h' || timeframe === '4h' || timeframe === '1D') {
+    return `${pad(hrs)}:${pad(mins)}:${pad(secs)}`;
+  }
+  return `${pad(mins)}:${pad(secs)}`;
+}
+
+function formatExchangeClock(nowMs: number, marketId: MarketId): string {
+  const d = new Date(nowMs);
+  const timeZone =
+    marketId === 'india' ? 'Asia/Kolkata' : marketId === 'us' ? 'America/New_York' : 'UTC';
+  const suffix = marketId === 'india' ? 'IST' : marketId === 'us' ? 'ET' : 'UTC';
+  try {
+    const tStr = d.toLocaleTimeString('en-GB', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false,
+      timeZone,
+    });
+    return `${tStr} ${suffix}`;
+  } catch {
+    return `${d.toISOString().slice(11, 19)} UTC`;
+  }
+}
+
 export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   marketId,
   symbol,
@@ -241,6 +283,11 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   liveUpdatedAt,
   assetName,
   compact = false,
+  initialTimeframe,
+  initialShowMA,
+  initialShowVolume,
+  initialShowRSI,
+  initialShowMACD,
   onBuy,
   onSell,
 }) => {
@@ -256,13 +303,19 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     updatePositionSlTp,
     cancelPendingOrder,
   } = useTrading();
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
+  const liveNowRef = useRef<number>(Date.now());
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const canvasBoxRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [timeframe, setTimeframe] = useState<ChartTimeframe>(
-    timeframes.includes('5m') ? '5m' : timeframes[0]
+    initialTimeframe && timeframes.includes(initialTimeframe)
+      ? initialTimeframe
+      : timeframes.includes('5m')
+        ? '5m'
+        : timeframes[0]
   );
   const [chartStyle, setChartStyle] = useState<ChartStyle>('candle');
   const [showStyleMenu, setShowStyleMenu] = useState(false);
@@ -274,14 +327,15 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   );
 
   // Technical Indicators
-  const [showMA, setShowMA] = useState(true);
+  const [showMA, setShowMA] = useState(initialShowMA ?? true);
   const [showEMA, setShowEMA] = useState(false);
   const [showBB, setShowBB] = useState(false);
   const [showVWAP, setShowVWAP] = useState(false);
   const [showSupertrend, setShowSupertrend] = useState(false);
-  const [showVolume, setShowVolume] = useState(true);
-  const [showRSI, setShowRSI] = useState(!compact);
-  const [showMACD, setShowMACD] = useState(!compact);
+  const [showAutoSR, setShowAutoSR] = useState(false);
+  const [showVolume, setShowVolume] = useState(initialShowVolume ?? true);
+  const [showRSI, setShowRSI] = useState(initialShowRSI ?? !compact);
+  const [showMACD, setShowMACD] = useState(initialShowMACD ?? !compact);
 
   // Price Scale & Crosshair
   const [autoScaleY, setAutoScaleY] = useState(true);
@@ -493,6 +547,11 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (showIndicatorsMenu || showStyleMenu) {
+          setShowIndicatorsMenu(false);
+          setShowStyleMenu(false);
+          return;
+        }
         if (pendingDrawPt) {
           setPendingDrawPt(null);
           return;
@@ -513,7 +572,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreen, pendingDrawPt, activeTool, selectedDrawingId]);
+  }, [isFullscreen, pendingDrawPt, activeTool, selectedDrawingId, showIndicatorsMenu, showStyleMenu]);
 
   const toggleFullscreen = async () => {
     const orientation =
@@ -808,13 +867,24 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
   // Auto-poll intraday feeds every 20s when market is live
   useEffect(() => {
-    const isIntraday = ['1m', '5m', '15m', '1h', '4h'].includes(timeframe);
+    const isIntraday = ['1m', '5m', '15m', '30m', '1h', '4h'].includes(timeframe);
     if (!isIntraday || chartData?.quoteStatus !== 'live') return;
     const timer = setInterval(() => {
       void loadChart(true);
     }, 20_000);
     return () => clearInterval(timer);
   }, [timeframe, chartData?.quoteStatus, loadChart]);
+
+  // Real-time 1-second clock tick for exchange time & candlestick close countdown (TradingView / Delta style)
+  useEffect(() => {
+    const tick = setInterval(() => {
+      const now = Date.now();
+      liveNowRef.current = now;
+      setLiveNowMs(now);
+      scheduleDrawRef.current();
+    }, 1000);
+    return () => clearInterval(tick);
+  }, []);
 
   // Merge latest verified livePrice seamlessly into the rightmost active candle
   // Never overwrite a live candlestick feed with a stale demo quote or mismatched price scale (>15% gap)
@@ -1066,6 +1136,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     showBB,
     showVWAP,
     showSupertrend,
+    showAutoSR,
     showVolume,
     showRSI,
     showMACD,
@@ -1109,6 +1180,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     showBB,
     showVWAP,
     showSupertrend,
+    showAutoSR,
     showVolume,
     showRSI,
     showMACD,
@@ -1603,6 +1675,12 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         ctx.moveTo(p.padLeft, y);
         ctx.lineTo(plotRight, y);
         ctx.stroke();
+      } else if (dr.tool === 'vline' && dr.points[0]) {
+        const x = getBarX(resolveDrawingBarIndex(dr.points[0], rawPts));
+        ctx.beginPath();
+        ctx.moveTo(x, p.paneRects.main.top);
+        ctx.lineTo(x, p.paneRects.main.bottom);
+        ctx.stroke();
       } else if ((dr.tool === 'trendline' || dr.tool === 'ray') && dr.points.length >= 2) {
         const b1 = resolveDrawingBarIndex(dr.points[0], rawPts);
         const b2 = resolveDrawingBarIndex(dr.points[1], rawPts);
@@ -1694,7 +1772,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       if (isSelected && !isPreview) {
         dr.points.forEach((pt) => {
           const hx = dr.tool === 'hline' ? p.padLeft + p.plotW * 0.5 : getBarX(resolveDrawingBarIndex(pt, rawPts));
-          const hy = getPriceY(pt.price);
+          const hy = dr.tool === 'vline' ? p.paneRects.main.top + p.paneRects.main.height * 0.5 : getPriceY(pt.price);
           ctx.fillStyle = '#FFFFFF';
           ctx.strokeStyle = ENTRY_COLOR;
           ctx.lineWidth = 2;
@@ -1707,6 +1785,69 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       ctx.restore();
     };
 
+    // Auto Support & Resistance Pivot Levels (computed from visible candles)
+    if (p.showAutoSR && lastVis - firstVis >= 6) {
+      const lows: number[] = [];
+      const highs: number[] = [];
+      for (let i = Math.max(0, firstVis); i <= Math.min(N - 1, lastVis); i++) {
+        const prev = i > 0 ? rawPts[i - 1] : null;
+        const next = i < N - 1 ? rawPts[i + 1] : null;
+        const cur = rawPts[i];
+        if (!prev || !next || (cur.low <= prev.low && cur.low <= next.low)) {
+          lows.push(cur.low);
+        }
+        if (!prev || !next || (cur.high >= prev.high && cur.high >= next.high)) {
+          highs.push(cur.high);
+        }
+      }
+      lows.sort((a, b) => a - b);
+      highs.sort((a, b) => b - a);
+
+      const pickDistinct = (arr: number[], maxCount: number): number[] => {
+        const picked: number[] = [];
+        const span = Math.max(1e-9, rawMax - rawMin);
+        for (const v of arr) {
+          if (picked.every((x) => Math.abs(x - v) > span * 0.08)) {
+            picked.push(v);
+            if (picked.length >= maxCount) break;
+          }
+        }
+        return picked;
+      };
+
+      const supports = pickDistinct(lows, 2);
+      const resistances = pickDistinct(highs, 2);
+
+      const drawSRLine = (priceVal: number, label: string, color: string) => {
+        const ly = getPriceY(priceVal);
+        if (ly < p.paneRects.main.top + 4 || ly > p.paneRects.main.bottom - 4) return;
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(p.padLeft, ly);
+        ctx.lineTo(plotRight, ly);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.font = '700 9.5px "JetBrains Mono", ui-monospace, monospace';
+        const tag = `${label} ${p.formatAxisPrice(priceVal)}`;
+        const tw = ctx.measureText(tag).width + 8;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.roundRect(p.padLeft + 6, ly - 15, tw, 13, 3);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(tag, p.padLeft + 10, ly - 8.5);
+        ctx.restore();
+      };
+
+      supports.forEach((s, idx) => drawSRLine(s, `S${idx + 1}`, 'rgba(16, 185, 129, 0.85)'));
+      resistances.forEach((r, idx) => drawSRLine(r, `R${idx + 1}`, 'rgba(239, 68, 68, 0.85)'));
+    }
+
     for (const dr of p.drawings) {
       renderDrawing(dr, false);
     }
@@ -1716,6 +1857,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       p.pendingDrawPt &&
       p.activeTool !== 'cursor' &&
       p.activeTool !== 'hline' &&
+      p.activeTool !== 'vline' &&
       viewRef.current.hoverIdx !== null &&
       viewRef.current.hoverY !== null
     ) {
@@ -2087,7 +2229,23 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     }
 
     if (typeof p.headerPrice === 'number' && p.headerPrice > 0) {
-      drawAxisTag(p.headerPrice, p.headerIsUp ? BULL_COLOR : BEAR_COLOR);
+      const tagColor = p.headerIsUp ? BULL_COLOR : BEAR_COLOR;
+      drawAxisTag(p.headerPrice, tagColor);
+      // Draw TradingView / Delta Exchange-style live candle close countdown badge right below LTP pill
+      const mainPane = p.paneRects.main;
+      const cy = clamp(getPriceY(p.headerPrice), mainPane.top + 9, mainPane.bottom - 9);
+      const countdownStr = formatCandleCountdown(liveNowRef.current, p.timeframe);
+      const cdY = cy + 25 <= mainPane.bottom ? cy + 9 : cy - 24;
+      const badgeW = p.axisRightW - 4;
+      ctx.fillStyle = p.darkTerminal ? '#1E222D' : '#0F172A';
+      ctx.beginPath();
+      ctx.roundRect(plotRight + 2, cdY, badgeW, 15, 3);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.font = '700 9.5px "JetBrains Mono", ui-monospace, monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(countdownStr, plotRight + 6, cdY + 8);
     }
 
     // PANE 2: Volume
@@ -2382,6 +2540,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     showBB,
     showVWAP,
     showSupertrend,
+    showAutoSR,
     showVolume,
     showRSI,
     showMACD,
@@ -2755,11 +2914,11 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       price: snappedPrice,
     };
 
-    if (act.activeTool === 'hline') {
+    if (act.activeTool === 'hline' || act.activeTool === 'vline') {
       const created: ChartDrawing = {
         id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        tool: 'hline',
-        color: '#38BDF8',
+        tool: act.activeTool,
+        color: act.activeTool === 'vline' ? '#A855F7' : '#38BDF8',
         points: [newPt],
       };
       act.setDrawings((prev) => [...prev, created]);
@@ -2817,6 +2976,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       const dr = act.drawings[i];
       if (dr.tool === 'hline' && dr.points[0]) {
         if (Math.abs(py - getY(dr.points[0].price)) < 12) return dr.id;
+      } else if (dr.tool === 'vline' && dr.points[0]) {
+        if (Math.abs(px - getX(resolveDrawingBarIndex(dr.points[0], p.points))) < 12) return dr.id;
       } else if (dr.points.length >= 2) {
         const x1 = getX(resolveDrawingBarIndex(dr.points[0], p.points));
         const y1 = getY(dr.points[0].price);
@@ -3645,6 +3806,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     (showBB ? 1 : 0) +
     (showVWAP ? 1 : 0) +
     (showSupertrend ? 1 : 0) +
+    (showAutoSR ? 1 : 0) +
     (showVolume ? 1 : 0) +
     (showRSI ? 1 : 0) +
     (showMACD ? 1 : 0);
@@ -3678,6 +3840,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     { id: 'cursor', label: t('toolCursor'), icon: <MousePointer2 className="w-4 h-4" /> },
     { id: 'trendline', label: t('toolTrendline'), icon: <TrendingUp className="w-4 h-4" /> },
     { id: 'hline', label: t('toolHLine'), icon: <Minus className="w-4 h-4" /> },
+    { id: 'vline', label: 'Vertical Line', icon: <MoveVertical className="w-4 h-4" /> },
     { id: 'ray', label: t('toolRay'), icon: <ChevronsRight className="w-4 h-4" /> },
     { id: 'rect', label: t('toolRect'), icon: <Square className="w-4 h-4" /> },
     { id: 'fib', label: t('toolFib'), icon: <Percent className="w-4 h-4" /> },
@@ -3689,7 +3852,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       ref={rootRef}
       className={`${
         isFullscreen
-          ? 'fixed inset-0 z-[60] w-screen h-[100dvh] flex flex-col rounded-none border-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]'
+          ? 'fixed inset-0 z-[60] w-screen h-[100dvh] flex flex-col rounded-none border-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]'
           : 'rounded-2xl border overflow-hidden'
       } ${palette.shellBg} transition-colors`}
     >
@@ -3721,10 +3884,10 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             </div>
           )}
 
-          <div className={`${isFullscreen ? 'hidden sm:flex' : 'flex'} flex-wrap items-center gap-1.5 text-[11px]`}>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
             {statusBadge && (
               <span
-                className={`font-bold ${
+                className={`hidden sm:inline font-bold ${
                   chartData?.quoteStatus === 'live'
                     ? 'text-[#089981]'
                     : chartData?.quoteStatus === 'delayed'
@@ -3735,14 +3898,26 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                 {statusBadge.label}
               </span>
             )}
+            <span
+              className={`font-mono tabular-nums inline-flex items-center gap-1 font-bold ${
+                chartData?.quoteStatus === 'live' ? 'text-[#089981]' : 'text-blue-400'
+              }`}
+              dir="ltr"
+            >
+              <Clock className="w-3 h-3" />
+              {formatExchangeClock(liveNowMs, marketId)}
+            </span>
+            <span
+              className="font-mono tabular-nums px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 font-bold text-[10px]"
+              dir="ltr"
+              title="Time left until current candle closes"
+            >
+              ⏳ {formatCandleCountdown(liveNowMs, timeframe)}
+            </span>
             {effectiveUpdatedAt && (
-              <>
-                <span className={palette.mutedText} aria-hidden="true">·</span>
-                <span className={`font-mono tabular-nums inline-flex items-center gap-1 ${palette.mutedText}`} dir="ltr">
-                  <Clock className="w-3 h-3" />
-                  {formatQuoteTimestamp(effectiveUpdatedAt)}
-                </span>
-              </>
+              <span className={`hidden md:inline-flex items-center gap-1 font-mono tabular-nums ${palette.mutedText}`} dir="ltr">
+                · {formatQuoteTimestamp(effectiveUpdatedAt)}
+              </span>
             )}
           </div>
         </div>
@@ -3860,60 +4035,76 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       )}
 
       {/* Toolbar Row 2: Timeframes | Chart Style | Indicators Dropdown | Tools Dock Toggle | Crosshair | Zoom */}
-      <div className={`px-2 sm:px-4 ${isFullscreen ? 'py-1 flex-nowrap overflow-x-auto no-scrollbar' : 'py-1.5 flex-wrap'} border-b flex items-center justify-between gap-1.5 relative ${palette.toolbarBg}`}>
-        {/* Scrollable Timeframes */}
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full" dir="ltr">
-          {timeframes.map((tf) => (
+      <div className="relative z-40 shrink-0">
+        <div
+          className={`px-2 sm:px-4 ${
+            isFullscreen ? 'py-1 flex-nowrap overflow-x-auto no-scrollbar' : 'py-1.5 flex-wrap'
+          } border-b flex items-center justify-between gap-1.5 ${palette.toolbarBg}`}
+        >
+          {/* Scrollable Timeframes */}
+          <div
+            className={`flex items-center gap-1 ${
+              isFullscreen ? 'shrink-0' : 'overflow-x-auto no-scrollbar max-w-full'
+            }`}
+            dir="ltr"
+          >
+            {timeframes.map((tf) => (
+              <button
+                key={tf}
+                type="button"
+                onClick={() => setTimeframe(tf)}
+                className={`min-h-[34px] px-2.5 rounded-md text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                  timeframe === tf ? palette.btnActive : palette.btnIdle
+                }`}
+              >
+                {tf}
+              </button>
+            ))}
+          </div>
+
+          {/* Right Toolbar Controls */}
+          <div
+            className={`flex items-center gap-1 ${
+              isFullscreen ? 'shrink-0' : 'overflow-x-auto no-scrollbar max-w-full'
+            }`}
+          >
+            {/* Chart Style Picker */}
             <button
-              key={tf}
               type="button"
-              onClick={() => setTimeframe(tf)}
-              className={`min-h-[34px] px-2.5 rounded-md text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
-                timeframe === tf ? palette.btnActive : palette.btnIdle
+              onClick={() => {
+                setShowStyleMenu((v) => !v);
+                setShowIndicatorsMenu(false);
+              }}
+              aria-expanded={showStyleMenu}
+              className={`min-h-[32px] px-2.5 rounded-md border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+                showStyleMenu ? palette.indActive : palette.indIdle
               }`}
             >
-              {tf}
+              <CandlestickChart className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">
+                {styleOptions.find((s) => s.id === chartStyle)?.label}
+              </span>
+              <ChevronDown className="w-3 h-3 opacity-75" />
             </button>
-          ))}
-        </div>
 
-        {/* Right Toolbar Controls */}
-        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full">
-          {/* Chart Style Picker */}
-          <button
-            type="button"
-            onClick={() => {
-              setShowStyleMenu((v) => !v);
-              setShowIndicatorsMenu(false);
-            }}
-            className={`min-h-[32px] px-2.5 rounded-md border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
-              showStyleMenu ? palette.indActive : palette.indIdle
-            }`}
-          >
-            <CandlestickChart className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">
-              {styleOptions.find((s) => s.id === chartStyle)?.label}
-            </span>
-            <ChevronDown className="w-3 h-3 opacity-75" />
-          </button>
-
-          {/* Indicators Popover Toggle */}
-          <button
-            type="button"
-            onClick={() => {
-              setShowIndicatorsMenu((v) => !v);
-              setShowStyleMenu(false);
-            }}
-            className={`min-h-[32px] px-2.5 rounded-md border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
-              showIndicatorsMenu || activeIndicatorsCount > 0 ? palette.indActive : palette.indIdle
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            <span>{t('indicatorsBtn')}</span>
-            <span className="text-[10px] font-mono tabular-nums opacity-75">
-              ({activeIndicatorsCount})
-            </span>
-          </button>
+            {/* Indicators Popover Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                setShowIndicatorsMenu((v) => !v);
+                setShowStyleMenu(false);
+              }}
+              aria-expanded={showIndicatorsMenu}
+              className={`min-h-[32px] px-2.5 rounded-md border text-xs font-semibold inline-flex items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+                showIndicatorsMenu || activeIndicatorsCount > 0 ? palette.indActive : palette.indIdle
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>{t('indicatorsBtn')}</span>
+              <span className="text-[10px] font-mono tabular-nums opacity-75">
+                ({activeIndicatorsCount})
+              </span>
+            </button>
 
           {/* Drawing Tools Sidebar Toggle */}
           <button
@@ -4023,9 +4214,25 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           </div>
         </div>
 
-        {/* Chart Style Dropdown Menu */}
+        </div>
+
+        {/* Click-away backdrop so popovers always dismiss cleanly on mobile & fullscreen */}
+        {(showStyleMenu || showIndicatorsMenu) && (
+          <div
+            className={`fixed inset-0 z-40 ${isFullscreen ? 'bg-black/25' : 'bg-transparent'}`}
+            onClick={() => {
+              setShowStyleMenu(false);
+              setShowIndicatorsMenu(false);
+            }}
+            aria-hidden="true"
+          />
+        )}
+
+        {/* Chart Style Dropdown Menu (outside overflow-x-auto so never clipped in fullscreen) */}
         {showStyleMenu && (
-          <div className={`absolute right-4 sm:right-32 top-full mt-1 z-40 w-44 rounded-xl border p-1.5 space-y-0.5 ${palette.menuBg}`}>
+          <div
+            className={`absolute right-3 sm:right-32 top-full mt-1 z-50 w-44 max-h-[min(65dvh,320px)] overflow-y-auto rounded-xl border p-1.5 space-y-0.5 shadow-2xl ${palette.menuBg}`}
+          >
             {styleOptions.map((st) => (
               <button
                 key={st.id}
@@ -4045,13 +4252,15 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           </div>
         )}
 
-        {/* Technical Indicators Popover Menu */}
+        {/* Technical Indicators Popover Menu (outside overflow-x-auto so never clipped in fullscreen) */}
         {showIndicatorsMenu && (
-          <div className={`absolute right-3 top-full mt-1 z-40 w-64 rounded-xl border p-2.5 space-y-2 ${palette.menuBg}`}>
+          <div
+            className={`absolute right-2 sm:right-3 top-full mt-1 z-50 w-64 max-w-[calc(100vw-1rem)] max-h-[min(70dvh,420px)] overflow-y-auto rounded-xl border p-2.5 space-y-2 shadow-2xl ${palette.menuBg}`}
+          >
             <div className="flex items-center justify-between px-1 pb-1 border-b border-slate-700/30">
               <span className="text-xs font-bold flex items-center gap-1.5">
                 <Layers className="w-3.5 h-3.5 text-blue-500" />
-                {t('indicatorsBtn')}
+                {t('indicatorsBtn')} ({activeIndicatorsCount})
               </span>
               <button
                 type="button"
@@ -4069,6 +4278,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                 { key: 'bb', label: t('bbLabel'), active: showBB, toggle: () => setShowBB((v) => !v), dot: BB_COLOR },
                 { key: 'vwap', label: t('vwapLabel'), active: showVWAP, toggle: () => setShowVWAP((v) => !v), dot: VWAP_COLOR },
                 { key: 'st', label: t('supertrendLabel'), active: showSupertrend, toggle: () => setShowSupertrend((v) => !v), dot: BULL_COLOR },
+                { key: 'sr', label: 'Auto Support / Resistance (S/R)', active: showAutoSR, toggle: () => setShowAutoSR((v) => !v), dot: '#10B981' },
                 { key: 'vol', label: t('volumeLabel'), active: showVolume, toggle: () => setShowVolume((v) => !v), dot: '#64748B' },
                 { key: 'rsi', label: t('rsiLabel'), active: showRSI, toggle: () => setShowRSI((v) => !v), dot: RSI_COLOR },
                 { key: 'macd', label: t('macdLabel'), active: showMACD, toggle: () => setShowMACD((v) => !v), dot: MACD_LINE_COLOR },
@@ -4217,7 +4427,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                       {inspectedPoint.timestamp
                         ? new Date(inspectedPoint.timestamp).toLocaleString(
                             marketId === 'us' ? 'en-US' : 'en-IN',
-                            ['1m', '5m', '15m', '1h', '4h'].includes(timeframe)
+                            ['1m', '5m', '15m', '30m', '1h', '4h'].includes(timeframe)
                               ? {
                                   day: '2-digit',
                                   month: 'short',

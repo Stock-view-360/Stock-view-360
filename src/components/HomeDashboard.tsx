@@ -1,10 +1,12 @@
-import React from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
   Bitcoin,
   Briefcase,
+  CandlestickChart,
   ChevronRight,
+  Clock,
   Coins,
   Globe2,
   IndianRupee,
@@ -12,13 +14,25 @@ import {
   LogIn,
   RefreshCw,
   Repeat,
+  Search,
   ShieldCheck,
   Star,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext.tsx';
 import { useTrading } from '../context/TradingContext.tsx';
-import type { MarketAsset, MarketId } from '../types/market.ts';
+import {
+  DEMO_BITCOIN as DEMO_BITCOIN_ASSET,
+  DEMO_CRYPTO_LIST,
+  DEMO_FOREX_PAIRS as DEMO_FOREX_LIST,
+  DEMO_INDIA_INDICES,
+  DEMO_INDIA_STOCKS as DEMO_INDIA_LIST,
+  DEMO_US_INDICES,
+  DEMO_US_STOCKS as DEMO_US_LIST,
+} from '../data/demoMarketCatalog.ts';
+import { formatMarketLiveClock, MARKET_APP_THEMES } from '../markets/themes.ts';
+import type { MarketAsset, MarketId, MarketIndex } from '../types/market.ts';
 import {
   formatInr,
   formatNativeAssetPrice,
@@ -26,8 +40,8 @@ import {
   formatSignedInr,
   formatSignedPercent,
   formatUsd,
+  indexToSimulatedAsset,
   translateMarketName,
-  translateQuoteStatus,
 } from '../utils/formatters.ts';
 
 export type AppScreen =
@@ -48,6 +62,32 @@ interface HomeDashboardProps {
   onSelectAsset: (asset: MarketAsset) => void;
 }
 
+const MARKET_ORDER: MarketId[] = ['india', 'us', 'bitcoin', 'crypto', 'forex'];
+
+const MARKET_ICONS: Record<MarketId, React.FC<{ className?: string }>> = {
+  india: IndianRupee,
+  us: Globe2,
+  bitcoin: Bitcoin,
+  crypto: Coins,
+  forex: Repeat,
+};
+
+const MARKET_ANCHOR_LABELS: Record<MarketId, string> = {
+  india: 'Indian Market',
+  us: 'US Market',
+  bitcoin: 'Bitcoin',
+  crypto: 'Crypto Market',
+  forex: 'Forex Market',
+};
+
+const MARKET_BADGE_CLASSES: Record<MarketId, string> = {
+  india: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  us: 'bg-blue-50 text-blue-700 border-blue-200',
+  bitcoin: 'bg-amber-50 text-amber-700 border-amber-200',
+  crypto: 'bg-cyan-50 text-cyan-700 border-cyan-200',
+  forex: 'bg-teal-50 text-teal-700 border-teal-200',
+};
+
 export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSelectAsset }) => {
   const { t } = useLanguage();
   const {
@@ -60,74 +100,146 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
     marketErrors,
     refreshOverview,
     watchlist,
+    positions,
     allAssetsMap,
     feeds,
   } = useTrading();
 
+  const [homeQuery, setHomeQuery] = useState('');
+  const [clockNow, setClockNow] = useState<number>(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
   const isPnlUp = portfolioMetrics.todayPnlInr >= 0;
   const isTotalUp = portfolioMetrics.totalPnlInr >= 0;
 
-  const MARKET_CARDS: {
-    id: MarketId;
-    title: string;
-    subtitle: string;
-    description: string;
-    icon: React.FC<{ className?: string }>;
-    iconClass: string;
-    ctaClass: string;
-    cardHoverClass: string;
-  }[] = [
-    {
-      id: 'india',
-      title: t('marketIndia'),
-      subtitle: t('marketIndiaSub'),
-      description: t('marketIndiaDesc'),
-      icon: IndianRupee,
-      iconClass: 'bg-amber-50 text-amber-700 border-amber-200',
-      ctaClass: 'bg-blue-600 text-white group-hover:bg-blue-700',
-      cardHoverClass: 'hover:border-blue-400',
-    },
-    {
-      id: 'us',
-      title: t('marketUs'),
-      subtitle: t('marketUsSub'),
-      description: t('marketUsDesc'),
-      icon: Globe2,
-      iconClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-      ctaClass: 'bg-indigo-600 text-white group-hover:bg-indigo-700',
-      cardHoverClass: 'hover:border-indigo-400',
-    },
-    {
-      id: 'bitcoin',
-      title: t('marketBitcoin'),
-      subtitle: t('marketBitcoinSub'),
-      description: t('marketBitcoinDesc'),
-      icon: Bitcoin,
-      iconClass: 'bg-orange-50 text-orange-700 border-orange-200',
-      ctaClass: 'bg-orange-600 text-white group-hover:bg-orange-700',
-      cardHoverClass: 'hover:border-orange-400',
-    },
-    {
-      id: 'crypto',
-      title: t('marketCrypto'),
-      subtitle: t('marketCryptoSub'),
-      description: t('marketCryptoDesc'),
-      icon: Coins,
-      iconClass: 'bg-cyan-50 text-cyan-700 border-cyan-200',
-      ctaClass: 'bg-cyan-700 text-white group-hover:bg-cyan-800',
-      cardHoverClass: 'hover:border-cyan-400',
-    },
-    {
-      id: 'forex',
-      title: t('marketForex'),
-      subtitle: t('marketForexSub'),
-      description: t('marketForexDesc'),
-      icon: Repeat,
-      iconClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-      ctaClass: 'bg-emerald-600 text-white group-hover:bg-emerald-700',
-      cardHoverClass: 'hover:border-emerald-400',
-    },
-  ];
+  // Strictly isolated asset pools per market — NEVER mixed together in any market section
+  const indiaIndices = useMemo<MarketIndex[]>(() => {
+    const src = feeds.india?.indices;
+    return Array.isArray(src) && src.length > 0 ? src : DEMO_INDIA_INDICES;
+  }, [feeds.india]);
+
+  const usIndices = useMemo<MarketIndex[]>(() => {
+    const src = feeds.us?.indices;
+    return Array.isArray(src) && src.length > 0 ? src : DEMO_US_INDICES;
+  }, [feeds.us]);
+
+  const indiaAssets = useMemo<MarketAsset[]>(() => {
+    const raw = Array.isArray(feeds.india?.assets) && feeds.india.assets.length > 0
+      ? feeds.india.assets
+      : DEMO_INDIA_LIST;
+    return raw
+      .filter((a) => a.market === 'india' && a.nativeCurrency === 'INR')
+      .map((a) => allAssetsMap.get(a.assetId) || a)
+      .slice(0, 6);
+  }, [feeds.india, allAssetsMap]);
+
+  const usAssets = useMemo<MarketAsset[]>(() => {
+    const raw = Array.isArray(feeds.us?.assets) && feeds.us.assets.length > 0
+      ? feeds.us.assets
+      : DEMO_US_LIST;
+    return raw
+      .filter((a) => a.market === 'us' && a.nativeCurrency === 'USD')
+      .map((a) => allAssetsMap.get(a.assetId) || a)
+      .slice(0, 6);
+  }, [feeds.us, allAssetsMap]);
+
+  const bitcoinAsset = useMemo<MarketAsset>(() => {
+    const live = allAssetsMap.get('bitcoin_BTC');
+    if (live && live.priceNative > 0) return live;
+    const fromFeed = Array.isArray(feeds.bitcoin?.assets)
+      ? feeds.bitcoin.assets.find((a) => a.market === 'bitcoin' && a.symbol.toUpperCase() === 'BTC')
+      : undefined;
+    if (fromFeed) return allAssetsMap.get(fromFeed.assetId) || fromFeed;
+    return DEMO_BITCOIN_ASSET;
+  }, [feeds.bitcoin, allAssetsMap]);
+
+  const cryptoAssets = useMemo<MarketAsset[]>(() => {
+    const raw = Array.isArray(feeds.crypto?.assets) && feeds.crypto.assets.length > 0
+      ? feeds.crypto.assets
+      : DEMO_CRYPTO_LIST;
+    // Strictly exclude BTC so Bitcoin's dedicated section is never duplicated in Crypto Market
+    const filtered = raw
+      .filter((a) => a.market === 'crypto' && a.symbol.toUpperCase() !== 'BTC')
+      .map((a) => allAssetsMap.get(a.assetId) || a);
+    const preferredOrder = ['ETH', 'BNB', 'SOL', 'XRP', 'DOGE', 'ADA'];
+    return [...filtered]
+      .sort((a, b) => {
+        const ia = preferredOrder.indexOf(a.symbol.toUpperCase());
+        const ib = preferredOrder.indexOf(b.symbol.toUpperCase());
+        if (ia !== -1 && ib !== -1) return ia - ib;
+        if (ia !== -1) return -1;
+        if (ib !== -1) return 1;
+        return 0;
+      })
+      .slice(0, 6);
+  }, [feeds.crypto, allAssetsMap]);
+
+  const forexAssets = useMemo<MarketAsset[]>(() => {
+    const raw = Array.isArray(feeds.forex?.assets) && feeds.forex.assets.length > 0
+      ? feeds.forex.assets
+      : DEMO_FOREX_LIST;
+    const filtered = raw
+      .filter((a) => a.market === 'forex')
+      .map((a) => allAssetsMap.get(a.assetId) || a);
+    const preferredOrder = ['EUR/USD', 'GBP/USD', 'USD/JPY', 'USD/INR', 'AUD/USD', 'USD/CHF'];
+    return [...filtered]
+      .sort((a, b) => {
+        const ia = preferredOrder.indexOf(a.symbol.toUpperCase());
+        const ib = preferredOrder.indexOf(b.symbol.toUpperCase());
+        if (ia !== -1 && ib !== -1) return ia - ib;
+        if (ia !== -1) return -1;
+        if (ib !== -1) return 1;
+        return 0;
+      })
+      .slice(0, 6);
+  }, [feeds.forex, allAssetsMap]);
+
+  // Global search ONLY for quick navigation — clearly tagged with each item's own market
+  const searchableAssets = useMemo<MarketAsset[]>(() => {
+    const map = new Map<string, MarketAsset>();
+    for (const idx of indiaIndices) {
+      const a = indexToSimulatedAsset(idx);
+      map.set(a.assetId, a);
+    }
+    for (const idx of usIndices) {
+      const a = indexToSimulatedAsset(idx);
+      map.set(a.assetId, a);
+    }
+    map.set(bitcoinAsset.assetId, bitcoinAsset);
+    for (const list of [indiaAssets, usAssets, cryptoAssets, forexAssets]) {
+      for (const item of list) map.set(item.assetId, item);
+    }
+    for (const mId of MARKET_ORDER) {
+      for (const raw of feeds[mId]?.assets || []) {
+        if (mId === 'crypto' && raw.symbol.toUpperCase() === 'BTC') continue;
+        const latest = allAssetsMap.get(raw.assetId) || raw;
+        if (latest.market === mId) map.set(latest.assetId, latest);
+      }
+    }
+    return Array.from(map.values());
+  }, [indiaIndices, usIndices, bitcoinAsset, indiaAssets, usAssets, cryptoAssets, forexAssets, feeds, allAssetsMap]);
+
+  const searchResults = useMemo(() => {
+    const q = homeQuery.trim().toLowerCase();
+    if (!q) return [];
+    return searchableAssets
+      .filter(
+        (a) =>
+          a.symbol.toLowerCase().includes(q) ||
+          a.name.toLowerCase().includes(q) ||
+          a.sectorOrCategory.toLowerCase().includes(q)
+      )
+      .slice(0, 8);
+  }, [homeQuery, searchableAssets]);
+
+  const getMarketCounts = (mId: MarketId) => ({
+    openCount: positions.filter((p) => p.market === mId).length,
+    watchCount: watchlist.filter((w) => w.market === mId).length,
+  });
 
   const translateSessionStatus = (label?: string) => {
     if (label === 'OPEN') return t('marketOpen');
@@ -137,182 +249,333 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
     return label || '';
   };
 
-  const getSecondaryHighlight = (marketId: MarketId): { label: string; value: string } | null => {
-    const feed = feeds[marketId];
-    if (marketId === 'india') {
-      const sensex = feed?.indices?.find((i) => i.symbol === 'SENSEX');
-      if (sensex && Number.isFinite(sensex.value) && sensex.value > 0) {
-        return {
-          label: 'SENSEX',
-          value: sensex.value.toLocaleString('en-IN', { maximumFractionDigits: 2 }),
-        };
-      }
+  const getCardHeadline = (mId: MarketId) => {
+    const summary = Array.isArray(overview?.markets)
+      ? overview.markets.find((m) => m?.marketId === mId)
+      : undefined;
+
+    if (mId === 'india') {
+      const nifty = indiaIndices.find((i) => i.symbol === 'NIFTY50');
+      const sensex = indiaIndices.find((i) => i.symbol === 'SENSEX');
+      return {
+        label: nifty?.name || 'NIFTY 50',
+        price: nifty && nifty.value > 0 ? nifty.value.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : summary?.headlinePrice || '—',
+        pct: nifty ? nifty.changePercent : summary?.headlineChangePercent ?? 0,
+        secondaryLabel: 'SENSEX',
+        secondaryValue: sensex && sensex.value > 0 ? sensex.value.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '—',
+        isOpen: summary?.marketStatus?.isOpen ?? false,
+        statusLabel: translateSessionStatus(summary?.marketStatus?.statusLabel) || 'NSE/BSE',
+        lastUpdated: summary?.lastUpdated,
+      };
     }
-    if (marketId === 'bitcoin') {
-      const rawBtc = Array.isArray(feed?.assets) ? feed.assets[0] : undefined;
-      const btc = rawBtc ? allAssetsMap.get(rawBtc.assetId) || rawBtc : undefined;
-      if (btc && typeof btc.priceUsd === 'number' && btc.priceUsd > 0) {
-        return {
-          label: 'BTC/USD',
-          value: formatUsd(btc.priceUsd),
-        };
-      }
+
+    if (mId === 'us') {
+      const nasdaq = usIndices.find((i) => i.symbol === 'NASDAQ');
+      const sp = usIndices.find((i) => i.symbol === 'SP500');
+      return {
+        label: 'NASDAQ',
+        price: nasdaq && nasdaq.value > 0 ? nasdaq.value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : summary?.headlinePrice || '—',
+        pct: nasdaq ? nasdaq.changePercent : summary?.headlineChangePercent ?? 0,
+        secondaryLabel: 'S&P 500',
+        secondaryValue: sp && sp.value > 0 ? sp.value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '—',
+        isOpen: summary?.marketStatus?.isOpen ?? false,
+        statusLabel: translateSessionStatus(summary?.marketStatus?.statusLabel) || 'NASDAQ/NYSE',
+        lastUpdated: summary?.lastUpdated,
+      };
     }
-    if (marketId === 'forex') {
-      const eurUsd = feed?.assets?.find((a) => a.symbol === 'EUR/USD');
-      const liveEurUsd = eurUsd ? allAssetsMap.get(eurUsd.assetId) || eurUsd : undefined;
-      if (liveEurUsd && liveEurUsd.priceNative > 0) {
-        return {
-          label: 'EUR/USD',
-          value: formatNativeAssetPrice(liveEurUsd),
-        };
-      }
+
+    if (mId === 'bitcoin') {
+      return {
+        label: 'BTC/USD',
+        price: bitcoinAsset.priceUsd && bitcoinAsset.priceUsd > 0 ? formatUsd(bitcoinAsset.priceUsd) : formatNativeAssetPrice(bitcoinAsset),
+        pct: bitcoinAsset.changePercent ?? 0,
+        secondaryLabel: 'BTC/INR',
+        secondaryValue: bitcoinAsset.priceInr > 0 ? formatInr(bitcoinAsset.priceInr) : '—',
+        isOpen: true,
+        statusLabel: t('market247'),
+        lastUpdated: bitcoinAsset.lastUpdated || summary?.lastUpdated,
+      };
     }
-    if (marketId === 'us' || marketId === 'crypto') {
-      const second = Array.isArray(feed?.assets) ? feed.assets[1] : undefined;
-      const liveSecond = second ? allAssetsMap.get(second.assetId) || second : undefined;
-      if (liveSecond && !liveSecond.quotePending && liveSecond.priceNative > 0) {
-        return {
-          label: liveSecond.symbol,
-          value: formatNativeAssetPrice(liveSecond),
-        };
-      }
+
+    if (mId === 'crypto') {
+      const eth = cryptoAssets.find((a) => a.symbol.toUpperCase() === 'ETH') || cryptoAssets[0];
+      const sol = cryptoAssets.find((a) => a.symbol.toUpperCase() === 'SOL') || cryptoAssets[1];
+      return {
+        label: eth?.symbol || 'ETH',
+        price: eth ? formatNativeAssetPrice(eth) : '—',
+        pct: eth?.changePercent ?? 0,
+        secondaryLabel: sol?.symbol || 'SOL',
+        secondaryValue: sol ? formatNativeAssetPrice(sol) : '—',
+        isOpen: true,
+        statusLabel: t('market247'),
+        lastUpdated: eth?.lastUpdated || summary?.lastUpdated,
+      };
     }
-    return null;
+
+    const eur = forexAssets.find((a) => a.symbol === 'EUR/USD') || forexAssets[0];
+    const gbp = forexAssets.find((a) => a.symbol === 'GBP/USD') || forexAssets[1];
+    return {
+      label: eur?.symbol || 'EUR/USD',
+      price: eur ? formatNativeAssetPrice(eur) : '—',
+      pct: eur?.changePercent ?? 0,
+      secondaryLabel: gbp?.symbol || 'GBP/USD',
+      secondaryValue: gbp ? formatNativeAssetPrice(gbp) : '—',
+      isOpen: summary?.marketStatus?.isOpen ?? true,
+      statusLabel: translateSessionStatus(summary?.marketStatus?.statusLabel) || t('market245'),
+      lastUpdated: eur?.lastUpdated || summary?.lastUpdated,
+    };
+  };
+
+  const scrollToSection = (mId: MarketId) => {
+    const el = document.getElementById(`home-section-${mId}`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const renderAssetMiniCard = (asset: MarketAsset) => {
+    const up = (asset.changePercent ?? 0) >= 0;
+    const hasQuote = !asset.quotePending && asset.priceNative > 0;
+    return (
+      <button
+        key={asset.assetId}
+        type="button"
+        onClick={() => onSelectAsset(asset)}
+        className="w-full p-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 hover:border-slate-300 text-start flex flex-col justify-between gap-2 transition-colors"
+      >
+        <div className="flex items-start justify-between gap-2 w-full">
+          <div className="min-w-0">
+            <div className="text-xs sm:text-sm font-extrabold text-slate-900 truncate" dir="ltr">
+              {asset.symbol}
+            </div>
+            <div className="text-[11px] text-slate-500 truncate">
+              {asset.name}
+            </div>
+          </div>
+          <span className="text-[10px] font-semibold text-slate-400 shrink-0" dir="ltr">
+            {asset.exchange}
+          </span>
+        </div>
+        <div className="flex items-baseline justify-between gap-2 w-full font-mono tabular-nums" dir="ltr">
+          <span className="text-sm font-extrabold text-slate-900 truncate">
+            {hasQuote ? formatNativeAssetPrice(asset) : '—'}
+          </span>
+          <span
+            className={`text-[11px] font-bold inline-flex items-center gap-0.5 shrink-0 ${
+              up ? 'text-[#089981]' : 'text-[#F23645]'
+            }`}
+          >
+            {up ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
+            {formatSignedPercent(asset.changePercent)}
+          </span>
+        </div>
+      </button>
+    );
+  };
+
+  const renderIndexTile = (idx: MarketIndex) => {
+    const up = idx.changePercent >= 0;
+    const locale = idx.market === 'us' ? 'en-US' : 'en-IN';
+    return (
+      <button
+        key={idx.indexId}
+        type="button"
+        onClick={() => onSelectAsset(indexToSimulatedAsset(idx))}
+        className="p-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white hover:border-slate-300 text-start transition-colors flex flex-col gap-1"
+      >
+        <div className="flex items-center justify-between gap-1.5">
+          <span className="text-[11px] font-extrabold text-slate-700 truncate" dir="ltr">
+            {idx.name}
+          </span>
+          <span className="text-[9.5px] font-bold text-slate-400 shrink-0">{idx.exchange}</span>
+        </div>
+        <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums" dir="ltr">
+          <span className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
+            {idx.value.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+          </span>
+          <span
+            className={`text-[11px] font-bold inline-flex items-center gap-0.5 shrink-0 ${
+              up ? 'text-[#089981]' : 'text-[#F23645]'
+            }`}
+          >
+            {up ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
+            {formatSignedPercent(idx.changePercent)}
+          </span>
+        </div>
+      </button>
+    );
+  };
+
+  const renderSectionShell = (
+    mId: MarketId,
+    subtitle: string,
+    children: React.ReactNode
+  ) => {
+    const theme = MARKET_APP_THEMES[mId];
+    const Icon = MARKET_ICONS[mId];
+    const { openCount, watchCount } = getMarketCounts(mId);
+    const liveClock = formatMarketLiveClock(clockNow, theme.timeZoneIana, theme.timezone);
+
+    return (
+      <section
+        key={mId}
+        id={`home-section-${mId}`}
+        aria-label={MARKET_ANCHOR_LABELS[mId]}
+        className={`rounded-2xl border bg-white overflow-hidden shadow-xs scroll-mt-20 ${theme.kpiBorder}`}
+      >
+        <div className={`h-1.5 w-full bg-gradient-to-r ${theme.topStripe}`} />
+        <div className="p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${theme.iconBg}`}>
+                <Icon className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="text-base sm:text-lg font-extrabold text-slate-900 leading-tight">
+                    {MARKET_ANCHOR_LABELS[mId]}
+                  </h2>
+                  <span className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md border ${MARKET_BADGE_CLASSES[mId]}`}>
+                    {theme.shortBrand}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 mt-0.5 truncate">{subtitle}</p>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-mono tabular-nums text-slate-600">
+                <Clock className="w-3.5 h-3.5 text-slate-400" />
+                <span dir="ltr">{liveClock}</span>
+              </div>
+              <div className="hidden md:flex items-center gap-2 text-[11px] font-semibold text-slate-500 px-1">
+                <span>{openCount} open</span>
+                <span>·</span>
+                <span>{watchCount} saved</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate(mId)}
+                className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-opacity hover:opacity-95 ${theme.launcherCta}`}
+              >
+                <span>Open {MARKET_ANCHOR_LABELS[mId]}</span>
+                <ChevronRight className="w-3.5 h-3.5 rtl:rotate-180" />
+              </button>
+            </div>
+          </div>
+
+          {children}
+        </div>
+      </section>
+    );
   };
 
   return (
-    <div className="space-y-6">
-      {/* Compact Top Portfolio Bar — Keeps All 5 Markets Immediately Visible Above the Fold */}
-      <section className="rounded-2xl border border-slate-200 bg-gradient-to-br from-blue-700 via-blue-600 to-emerald-600 p-4 sm:p-5 text-white shadow-xs">
+    <div className="space-y-5">
+      {/* Unified Command Header: Demo Wallet + Global Search + Market Jump Strip */}
+      <section className="rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 p-4 sm:p-5 text-white shadow-sm space-y-4">
         {isTradingUnlocked ? (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
-                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden shrink-0 bg-[#030A26] shadow-md ring-1 ring-white/25">
-                  <img
-                    src="/assets/aistudio/9f0a77620676a186173903654163057ef2f3f079e72f14a457459957f20805c9_ade450b1.png"
-                    alt={t('appName')}
-                    className="w-full h-full object-contain"
-                  />
-                </div>
-                <div className="flex flex-wrap items-baseline gap-x-5 gap-y-1 min-w-0">
-                  <div>
-                    <div className="text-[11px] font-medium text-blue-100 flex items-center gap-2">
-                      <span>{t('virtualPortfolioValue')}</span>
-                    </div>
-                    <div className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums tracking-tight" dir="ltr">
-                      {formatInr(portfolioMetrics.totalPortfolioValueInr)}
-                    </div>
-                  </div>
-
-                  <div className="inline-flex items-center gap-1 text-xs sm:text-sm font-mono tabular-nums font-semibold text-white/95">
-                    {isTotalUp ? <ArrowUpRight className="w-4 h-4 shrink-0" /> : <ArrowDownRight className="w-4 h-4 shrink-0" />}
-                    <span>{t('totalPnl')}:</span>
-                    <span dir="ltr">
-                      {formatSignedInr(portfolioMetrics.totalPnlInr)} ({formatSignedPercent(portfolioMetrics.totalPnlPercent)})
-                    </span>
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => onNavigate('portfolio')}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-white text-blue-700 text-xs sm:text-sm font-bold hover:bg-blue-50 transition-colors inline-flex items-center gap-2 whitespace-nowrap shrink-0"
-              >
-                <Briefcase className="w-4 h-4" />
-                {t('openPortfolio')}
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-3.5 pt-3 border-t border-white/20">
-              <div>
-                <div className="text-[11px] text-blue-100 truncate">{t('availableDemoBalanceLabel')}</div>
-                <div className="text-sm sm:text-base font-bold font-mono tabular-nums mt-0.5" dir="ltr">
-                  {formatInr(portfolioMetrics.cashBalanceInr)}
-                </div>
-                {portfolioMetrics.reservedBuyInr > 0 && (
-                  <div className="text-[11px] text-amber-200 font-mono tabular-nums" dir="ltr">
-                    + {formatInr(portfolioMetrics.reservedBuyInr)} {t('statusPending')}
-                  </div>
-                )}
-              </div>
-              <div>
-                <div className="text-[11px] text-blue-100 truncate">{t('usedMarginLabel')}</div>
-                <div className="text-sm sm:text-base font-bold font-mono tabular-nums mt-0.5" dir="ltr">
-                  {formatInr(portfolioMetrics.usedMarginInr)}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-blue-100 truncate">{t('investedHoldingsValue')}</div>
-                <div className="text-sm sm:text-base font-bold font-mono tabular-nums mt-0.5" dir="ltr">
-                  {formatInr(portfolioMetrics.holdingsValueInr)}
-                </div>
-              </div>
-              <div>
-                <div className="text-[11px] text-blue-100 truncate">{t('todaysPnl')}</div>
-                <div className="text-sm sm:text-base font-bold font-mono tabular-nums mt-0.5 inline-flex items-center gap-1" dir="ltr">
-                  {isPnlUp ? <ArrowUpRight className="w-3.5 h-3.5 shrink-0" /> : <ArrowDownRight className="w-3.5 h-3.5 shrink-0" />}
-                  {formatSignedInr(portfolioMetrics.todayPnlInr)}
-                </div>
-              </div>
-            </div>
-          </>
-        ) : (
           <div className="flex flex-wrap items-center justify-between gap-4">
-            <div className="flex items-center gap-3.5 sm:gap-4 min-w-0 flex-1">
-              <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl overflow-hidden shrink-0 bg-[#030A26] shadow-md ring-1 ring-white/25">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden shrink-0 bg-[#030A26] ring-1 ring-white/20">
                 <img
                   src="/assets/aistudio/9f0a77620676a186173903654163057ef2f3f079e72f14a457459957f20805c9_ade450b1.png"
                   alt={t('appName')}
                   className="w-full h-full object-contain"
                 />
               </div>
+              <div className="min-w-0">
+                <div className="text-[11px] font-semibold text-blue-200">
+                  {t('virtualPortfolioValue')} · Demo Only
+                </div>
+                <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+                  <span className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums tracking-tight" dir="ltr">
+                    {formatInr(portfolioMetrics.totalPortfolioValueInr)}
+                  </span>
+                  <span
+                    className={`inline-flex items-center gap-0.5 text-xs font-mono tabular-nums font-bold ${
+                      isTotalUp ? 'text-emerald-300' : 'text-rose-300'
+                    }`}
+                    dir="ltr"
+                  >
+                    {isTotalUp ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownRight className="w-3.5 h-3.5" />}
+                    {formatSignedInr(portfolioMetrics.totalPnlInr)} ({formatSignedPercent(portfolioMetrics.totalPnlPercent)})
+                  </span>
+                </div>
+              </div>
+            </div>
 
+            <div className="flex flex-wrap items-center gap-3 sm:gap-5">
+              <div className="hidden sm:block text-end">
+                <div className="text-[10.5px] text-slate-300">{t('availableDemoBalanceLabel')}</div>
+                <div className="text-sm font-bold font-mono tabular-nums" dir="ltr">
+                  {formatInr(portfolioMetrics.cashBalanceInr)}
+                </div>
+              </div>
+              <div className="hidden md:block text-end">
+                <div className="text-[10.5px] text-slate-300">{t('todaysPnl')}</div>
+                <div
+                  className={`text-sm font-bold font-mono tabular-nums ${
+                    isPnlUp ? 'text-emerald-300' : 'text-rose-300'
+                  }`}
+                  dir="ltr"
+                >
+                  {formatSignedInr(portfolioMetrics.todayPnlInr)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onNavigate('portfolio')}
+                className="min-h-[38px] px-3.5 py-2 rounded-xl bg-white text-slate-900 text-xs font-bold hover:bg-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Briefcase className="w-3.5 h-3.5" />
+                {t('openPortfolio')}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden shrink-0 bg-[#030A26] ring-1 ring-white/20">
+                <img
+                  src="/assets/aistudio/9f0a77620676a186173903654163057ef2f3f079e72f14a457459957f20805c9_ade450b1.png"
+                  alt={t('appName')}
+                  className="w-full h-full object-contain"
+                />
+              </div>
               {isSyncingCloud ? (
-                <div className="space-y-1 min-w-0">
-                  <div className="text-xs font-semibold text-blue-100">{t('personalWalletLabel')}</div>
-                  <div className="text-sm sm:text-base font-bold">{t('syncingWalletMsg')}</div>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-blue-200">{t('personalWalletLabel')}</div>
+                  <div className="text-sm font-bold">{t('syncingWalletMsg')}</div>
                 </div>
               ) : firebaseUser && !firebaseUser.emailVerified ? (
-                <div className="space-y-1 min-w-0">
-                  <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-200">
-                    <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                <div className="min-w-0">
+                  <div className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-300">
+                    <ShieldCheck className="w-3.5 h-3.5" />
                     <span>{t('verifyEmailTitle')}</span>
                   </div>
-                  <div className="text-base sm:text-lg font-extrabold tracking-tight">
-                    {t('unlockWalletCta')}
-                  </div>
-                  <p className="text-xs text-blue-100 max-w-xl">
-                    {t('verifyRequiredTradeDesc', { email: firebaseUser.email || '' })}
-                  </p>
+                  <div className="text-sm sm:text-base font-extrabold">{t('unlockWalletCta')}</div>
                 </div>
               ) : (
-                <div className="space-y-1 min-w-0">
-                  <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-blue-100">
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
-                    <span>{t('personalWalletLabel')} · ₹10,00,000</span>
+                <div className="min-w-0">
+                  <div className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-200">
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Stock View 360 · ₹10,00,000 Virtual Demo</span>
                   </div>
-                  <div className="text-base sm:text-lg font-extrabold tracking-tight">
-                    {t('loginRequiredTradeTitle')}
+                  <div className="text-sm sm:text-base font-extrabold">
+                    5 Independent Global Markets — One Professional Terminal
                   </div>
-                  <p className="text-xs text-blue-100 max-w-xl">
-                    {t('loginRequiredTradeDesc')}
-                  </p>
                 </div>
               )}
             </div>
 
             {!isSyncingCloud && (
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="flex items-center gap-2 shrink-0">
                 {firebaseUser && !firebaseUser.emailVerified ? (
                   <button
                     type="button"
                     onClick={() => onNavigate('settings')}
-                    className="min-h-[40px] px-4 py-2 rounded-xl bg-white text-blue-700 text-xs sm:text-sm font-bold hover:bg-blue-50 transition-colors inline-flex items-center gap-2 whitespace-nowrap"
+                    className="min-h-[38px] px-3.5 rounded-xl bg-white text-slate-900 text-xs font-bold hover:bg-slate-100 inline-flex items-center gap-1.5"
                   >
-                    <ShieldCheck className="w-4 h-4" />
+                    <ShieldCheck className="w-3.5 h-3.5" />
                     {t('iveVerifiedBtn')}
                   </button>
                 ) : (
@@ -320,17 +583,17 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
                     <button
                       type="button"
                       onClick={() => onNavigate('login')}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-white text-blue-700 text-xs sm:text-sm font-bold hover:bg-blue-50 transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                      className="min-h-[38px] px-3.5 rounded-xl bg-white text-slate-900 text-xs font-bold hover:bg-slate-100 inline-flex items-center gap-1.5"
                     >
-                      <LogIn className="w-4 h-4" />
+                      <LogIn className="w-3.5 h-3.5" />
                       {t('loginBtn')}
                     </button>
                     <button
                       type="button"
                       onClick={() => onNavigate('register')}
-                      className="min-h-[40px] px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/30 text-xs sm:text-sm font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap"
+                      className="min-h-[38px] px-3.5 rounded-xl bg-white/15 hover:bg-white/25 text-white border border-white/25 text-xs font-bold inline-flex items-center gap-1.5"
                     >
-                      <UserPlus className="w-4 h-4" />
+                      <UserPlus className="w-3.5 h-3.5" />
                       {t('registerBtn')}
                     </button>
                   </>
@@ -339,20 +602,111 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
             )}
           </div>
         )}
+
+        {/* Global Search + 5-Market Quick Jump Bar */}
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_auto] gap-2.5 items-center pt-1">
+          <div className="relative">
+            <Search className="w-4 h-4 text-slate-400 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={homeQuery}
+              onChange={(e) => setHomeQuery(e.target.value)}
+              placeholder="Search any symbol across all 5 markets (NIFTY 50, AAPL, BTC, ETH, EUR/USD)..."
+              className="w-full h-10 ps-10 pe-9 rounded-xl bg-white/10 border border-white/20 text-xs sm:text-sm font-medium text-white placeholder:text-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-400 focus:bg-slate-900/90"
+            />
+            {homeQuery && (
+              <button
+                type="button"
+                onClick={() => setHomeQuery('')}
+                aria-label="Clear search"
+                className="absolute end-2.5 top-1/2 -translate-y-1/2 p-1 text-slate-300 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
+            {homeQuery.trim().length > 0 && (
+              <div className="absolute z-40 mt-1.5 inset-x-0 rounded-xl border border-slate-200 bg-white text-slate-900 shadow-2xl overflow-hidden divide-y divide-slate-100">
+                {searchResults.length === 0 ? (
+                  <div className="px-3.5 py-3 text-xs text-slate-500">
+                    No matching symbols loaded. Open a market below to search its full list.
+                  </div>
+                ) : (
+                  searchResults.map((a) => {
+                    const up = (a.changePercent ?? 0) >= 0;
+                    return (
+                      <button
+                        key={a.assetId}
+                        type="button"
+                        onClick={() => {
+                          setHomeQuery('');
+                          onSelectAsset(a);
+                        }}
+                        className="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-start hover:bg-slate-50"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-extrabold text-slate-900" dir="ltr">
+                              {a.symbol}
+                            </span>
+                            <span className={`text-[9.5px] font-bold px-1.5 py-0.5 rounded border ${MARKET_BADGE_CLASSES[a.market]}`}>
+                              {MARKET_ANCHOR_LABELS[a.market]}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 truncate">
+                            {a.name} · {a.exchange}
+                          </div>
+                        </div>
+                        <div className="text-end font-mono tabular-nums shrink-0" dir="ltr">
+                          <div className="text-xs font-bold text-slate-900">
+                            {a.priceNative > 0 ? formatNativeAssetPrice(a) : '—'}
+                          </div>
+                          <div className={`text-[10px] font-bold ${up ? 'text-[#089981]' : 'text-[#F23645]'}`}>
+                            {formatSignedPercent(a.changePercent)}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {MARKET_ORDER.map((mId) => {
+              const Icon = MARKET_ICONS[mId];
+              return (
+                <button
+                  key={mId}
+                  type="button"
+                  onClick={() => scrollToSection(mId)}
+                  className="px-2.5 py-2 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-[11px] font-bold text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{MARKET_ANCHOR_LABELS[mId].replace(' Market', '')}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </section>
 
-      {/* Five Distinct Interactive Market Buttons + Live Market Data (All Visible on First Screen) */}
-      <section className="space-y-3.5" aria-label={t('exploreGlobalMarkets')}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* ALL 5 INDEPENDENT MARKET LAUNCHER CARDS — VISIBLE TOGETHER ON ONE HOME PAGE */}
+      <section className="space-y-3" aria-label="All Five Independent Markets">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900">{t('exploreGlobalMarkets')}</h1>
-            <p className="text-xs sm:text-sm text-slate-500 mt-0.5">{t('exploreGlobalMarketsSub')}</p>
+            <h1 className="text-lg sm:text-xl font-extrabold text-slate-900">
+              All 5 Markets
+            </h1>
+            <p className="text-xs text-slate-500">
+              Tap any card to open its dedicated trading terminal, charts, watchlist, positions, history, and settings.
+            </p>
           </div>
           <button
             type="button"
             onClick={() => void refreshOverview()}
             disabled={loadingMarkets.overview}
-            className="min-h-[40px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            className="min-h-[38px] px-3 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingMarkets.overview ? 'animate-spin' : ''}`} />
             {t('refresh')}
@@ -360,7 +714,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
         </div>
 
         {marketErrors.overview && (
-          <div className="p-3.5 rounded-xl border border-red-200 bg-red-50 text-xs text-red-700 flex items-center justify-between gap-3">
+          <div className="p-3 rounded-xl border border-red-200 bg-red-50 text-xs text-red-700 flex items-center justify-between gap-3">
             <span>{marketErrors.overview}</span>
             <button
               type="button"
@@ -372,110 +726,92 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
           </div>
         )}
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          {MARKET_CARDS.map((card, index) => {
-            const Icon = card.icon;
-            const summary = Array.isArray(overview?.markets)
-              ? overview.markets.find((m) => m?.marketId === card.id)
-              : undefined;
-            const isUp = (summary?.headlineChangePercent ?? 0) >= 0;
-            const secondary = getSecondaryHighlight(card.id);
-            const isLastMobileFullSpan = index === MARKET_CARDS.length - 1;
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+          {MARKET_ORDER.map((mId) => {
+            const theme = MARKET_APP_THEMES[mId];
+            const Icon = MARKET_ICONS[mId];
+            const head = getCardHeadline(mId);
+            const isUp = head.pct >= 0;
+            const { openCount, watchCount } = getMarketCounts(mId);
 
             return (
               <button
-                key={card.id}
+                key={mId}
                 type="button"
-                onClick={() => onNavigate(card.id)}
-                className={`group text-start rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 transition-all duration-150 hover:shadow-md active:scale-[0.99] flex flex-col justify-between gap-3 ${card.cardHoverClass} ${
-                  isLastMobileFullSpan ? 'col-span-2 sm:col-span-1' : ''
-                }`}
+                onClick={() => onNavigate(mId)}
+                className={`group text-start rounded-2xl border border-slate-200 bg-white overflow-hidden transition-all duration-200 hover:shadow-lg hover:-translate-y-0.5 active:scale-[0.99] flex flex-col justify-between ${theme.cardHover}`}
               >
-                {/* Header: Icon + Market Title + Subtitle */}
-                <div className="space-y-2 w-full">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${card.iconClass}`}>
-                      <Icon className="w-4 h-4" />
-                    </div>
-                    {summary?.marketStatus ? (
+                <div className={`h-1.5 w-full bg-gradient-to-r ${theme.topStripe}`} />
+
+                <div className="p-3.5 sm:p-4 flex flex-col justify-between flex-1 gap-3 w-full">
+                  <div className="space-y-2 w-full">
+                    <div className="flex items-start justify-between gap-2">
+                      <div
+                        className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105 ${theme.iconBg}`}
+                      >
+                        <Icon className="w-5 h-5" />
+                      </div>
                       <span
-                        className={`text-[11px] font-bold truncate ${
-                          summary.marketStatus.isOpen ? 'text-emerald-700' : 'text-slate-500'
+                        className={`text-[10.5px] font-bold whitespace-nowrap ${
+                          head.isOpen ? 'text-emerald-600' : 'text-slate-500'
                         }`}
                       >
-                        {translateSessionStatus(summary.marketStatus.statusLabel)}
+                        {head.statusLabel}
                       </span>
-                    ) : null}
-                  </div>
-
-                  <div>
-                    <h2 className="text-sm sm:text-[15px] font-bold text-slate-900 group-hover:text-blue-700 transition-colors leading-snug">
-                      {card.title}
-                    </h2>
-                    <p className="text-[11px] text-slate-500 truncate mt-0.5">{card.subtitle}</p>
-                  </div>
-                </div>
-
-                {/* Live Price + Movement + Secondary Metric */}
-                <div className="w-full pt-2.5 border-t border-slate-100 space-y-1.5">
-                  {summary ? (
-                    <>
-                      <div className="flex items-baseline justify-between gap-1.5">
-                        <span className="text-[11px] font-semibold text-slate-600 truncate" dir="ltr">
-                          {summary.headlineSymbol}
-                        </span>
-                        <span
-                          className={`inline-flex items-center gap-0.5 text-[11px] font-bold font-mono tabular-nums shrink-0 ${
-                            isUp ? 'text-emerald-600' : 'text-red-600'
-                          }`}
-                          dir="ltr"
-                        >
-                          {isUp ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
-                          {formatSignedPercent(summary.headlineChangePercent)}
-                        </span>
-                      </div>
-
-                      <div className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-slate-900 truncate" dir="ltr">
-                        {summary.headlinePrice}
-                      </div>
-
-                      {secondary ? (
-                        <div className="flex items-center justify-between gap-1.5 text-[11px] text-slate-500 font-mono tabular-nums">
-                          <span className="truncate">{secondary.label}</span>
-                          <span className="font-semibold text-slate-700 shrink-0" dir="ltr">
-                            {secondary.value}
-                          </span>
-                        </div>
-                      ) : null}
-
-                      <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-400 font-mono tabular-nums">
-                        {(() => {
-                          const badge = translateQuoteStatus(t, summary.quoteStatus, summary.dataSource);
-                          return <span className={`font-bold ${badge.toneClass}`}>{badge.label}</span>;
-                        })()}
-                        <span className="truncate" dir="ltr">
-                          {formatQuoteTimestamp(summary.lastUpdated)}
-                        </span>
-                      </div>
-                    </>
-                  ) : loadingMarkets.overview ? (
-                    <div className="space-y-1.5 py-1">
-                      <div className="h-3.5 w-20 bg-slate-100 rounded animate-pulse" />
-                      <div className="h-5 w-24 bg-slate-100 rounded animate-pulse" />
                     </div>
-                  ) : (
-                    <span className="text-xs text-slate-400 block py-1">
-                      {marketErrors.overview ? t('quoteUnavailable') : t('loadingSnapshot')}
-                    </span>
-                  )}
-                </div>
 
-                {/* Distinct Attractive Market Button Footer */}
-                <div
-                  className={`w-full min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between gap-1.5 transition-colors ${card.ctaClass}`}
-                >
-                  <span className="truncate">{t('openMarket')}</span>
-                  <ChevronRight className="w-4 h-4 shrink-0 transition-transform group-hover:translate-x-0.5 rtl:rotate-180" />
+                    <div>
+                      <div className={`text-[10.5px] font-bold ${theme.accentText}`}>
+                        {theme.shortBrand}
+                      </div>
+                      <h2 className="text-[15px] font-extrabold text-slate-900 leading-snug">
+                        {MARKET_ANCHOR_LABELS[mId]}
+                      </h2>
+                      <p className="text-[10.5px] text-slate-500 mt-0.5 leading-snug">
+                        {theme.highlights.slice(0, 2).join(' · ')}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="w-full pt-2.5 border-t border-slate-100 space-y-1">
+                    <div className="flex items-baseline justify-between gap-1.5">
+                      <span className="text-[11px] font-semibold text-slate-500 truncate" dir="ltr">
+                        {head.label}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-0.5 text-[11px] font-bold font-mono tabular-nums shrink-0 ${
+                          isUp ? 'text-[#089981]' : 'text-[#F23645]'
+                        }`}
+                        dir="ltr"
+                      >
+                        {isUp ? <ArrowUpRight className="w-3 h-3" /> : <ArrowDownRight className="w-3 h-3" />}
+                        {formatSignedPercent(head.pct)}
+                      </span>
+                    </div>
+                    <div className="text-base sm:text-lg font-extrabold font-mono tabular-nums text-slate-900 truncate" dir="ltr">
+                      {head.price}
+                    </div>
+                    <div className="flex items-center justify-between gap-1.5 text-[10.5px] text-slate-500 font-mono tabular-nums">
+                      <span className="truncate">{head.secondaryLabel}</span>
+                      <span className="font-semibold text-slate-700 shrink-0" dir="ltr">
+                        {head.secondaryValue}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 font-mono tabular-nums pt-0.5">
+                      <span>{openCount > 0 ? `${openCount} open` : `${watchCount} saved`}</span>
+                      <span className="truncate" dir="ltr">
+                        {theme.timezone}
+                        {head.lastUpdated ? ` · ${formatQuoteTimestamp(head.lastUpdated)}` : ''}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div
+                    className={`w-full min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-bold flex items-center justify-between gap-1.5 transition-opacity group-hover:opacity-95 ${theme.launcherCta}`}
+                  >
+                    <span className="truncate">Enter {MARKET_ANCHOR_LABELS[mId].replace(' Market', '')}</span>
+                    <ChevronRight className="w-4 h-4 shrink-0 transition-transform group-hover:translate-x-0.5 rtl:rotate-180" />
+                  </div>
                 </div>
               </button>
             );
@@ -483,135 +819,181 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
         </div>
       </section>
 
-      {/* Market Overview & Watchlist Preview Split */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Market Overview Table */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">{t('marketOverview')}</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {t('liveUsdInrRef')}:{' '}
-                <span className="font-mono tabular-nums font-semibold text-slate-800" dir="ltr">
-                  ₹{(typeof overview?.usdInrRate === 'number' && Number.isFinite(overview.usdInrRate) ? overview.usdInrRate : 84.85).toFixed(2)}
-                </span>
-              </p>
+      {/* SECTION 1: INDIAN MARKET (ONLY NSE, BSE, NIFTY 50, SENSEX & Indian Stocks) */}
+      {renderSectionShell(
+        'india',
+        'Strictly Indian Equities · NSE · BSE · NIFTY 50 · SENSEX (INR ₹)',
+        <div className="space-y-3">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            {indiaIndices.slice(0, 4).map(renderIndexTile)}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {indiaAssets.map(renderAssetMiniCard)}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 2: US MARKET (ONLY NASDAQ, S&P 500, DOW JONES & US Stocks) */}
+      {renderSectionShell(
+        'us',
+        'Strictly US Equities · NASDAQ · S&P 500 · DOW JONES · NYSE (USD $)',
+        <div className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            {usIndices.slice(0, 3).map(renderIndexTile)}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {usAssets.map(renderAssetMiniCard)}
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 3: BITCOIN (Dedicated BTC-Only Terminal Card) */}
+      {renderSectionShell(
+        'bitcoin',
+        'Dedicated Bitcoin (BTC) Market · 24/7 Spot · Separated from Altcoins',
+        <div className="rounded-xl border border-amber-200 bg-gradient-to-br from-amber-50/70 via-white to-orange-50/60 p-4 flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1 min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-sm sm:text-base font-extrabold text-slate-900">
+                Bitcoin (BTC)
+              </span>
+              <span className="text-[10.5px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-800">
+                24/7 Live Spot
+              </span>
+            </div>
+            <div className="flex flex-wrap items-baseline gap-3 font-mono tabular-nums" dir="ltr">
+              <span className="text-2xl sm:text-3xl font-extrabold text-slate-900">
+                {bitcoinAsset.priceUsd && bitcoinAsset.priceUsd > 0
+                  ? formatUsd(bitcoinAsset.priceUsd)
+                  : formatNativeAssetPrice(bitcoinAsset)}
+              </span>
+              <span className="text-sm font-bold text-slate-600">
+                {bitcoinAsset.priceInr > 0 ? formatInr(bitcoinAsset.priceInr) : ''}
+              </span>
+              <span
+                className={`text-xs font-extrabold inline-flex items-center gap-0.5 ${
+                  (bitcoinAsset.changePercent ?? 0) >= 0 ? 'text-[#089981]' : 'text-[#F23645]'
+                }`}
+              >
+                {(bitcoinAsset.changePercent ?? 0) >= 0 ? (
+                  <ArrowUpRight className="w-3.5 h-3.5" />
+                ) : (
+                  <ArrowDownRight className="w-3.5 h-3.5" />
+                )}
+                {formatSignedPercent(bitcoinAsset.changePercent)}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono text-slate-500 pt-1" dir="ltr">
+              <span>24h H: {bitcoinAsset.dayHigh ? formatUsd(bitcoinAsset.dayHigh) : '—'}</span>
+              <span>24h L: {bitcoinAsset.dayLow ? formatUsd(bitcoinAsset.dayLow) : '—'}</span>
+              <span>Vol: {bitcoinAsset.volumeLabel || '—'}</span>
+              <span>MCap: {bitcoinAsset.marketCapLabel || '—'}</span>
             </div>
           </div>
 
-          <div className="divide-y divide-slate-100">
-            {(['india', 'us', 'bitcoin', 'crypto', 'forex'] as MarketId[]).map((mId) => {
-              const feed = feeds[mId];
-              const rawTop = Array.isArray(feed?.assets) ? feed.assets[0] : undefined;
-              const topAsset = rawTop ? allAssetsMap.get(rawTop.assetId) || rawTop : undefined;
-              if (!topAsset) {
-                const errText = marketErrors[mId];
-                return (
-                  <div key={mId} className="py-3 flex items-center justify-between text-xs text-slate-400">
-                    <span>{translateMarketName(t, mId)}</span>
-                    <span className={errText ? 'text-red-600' : ''}>
-                      {errText ? t('quoteUnavailable') : t('loadingSnapshot')}
-                    </span>
-                  </div>
-                );
-              }
-              const isUp = (topAsset.changePercent ?? 0) >= 0;
-              const topBadge = translateQuoteStatus(t, topAsset.quoteStatus, topAsset.dataSource);
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => onSelectAsset(bitcoinAsset)}
+              className="min-h-[40px] px-4 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+            >
+              <CandlestickChart className="w-4 h-4" />
+              BTC Full Chart
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('bitcoin')}
+              className="min-h-[40px] px-4 rounded-xl border border-amber-300 bg-white hover:bg-amber-50 text-amber-800 text-xs font-bold"
+            >
+              Trade BTC
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* SECTION 4: CRYPTO MARKET (ONLY Altcoins — BTC Excluded!) */}
+      {renderSectionShell(
+        'crypto',
+        'Strictly Altcoins · ETH · BNB · SOL · XRP · DOGE · ADA (No BTC Duplicate)',
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {cryptoAssets.map(renderAssetMiniCard)}
+        </div>
+      )}
+
+      {/* SECTION 5: FOREX MARKET (ONLY Currency Pairs) */}
+      {renderSectionShell(
+        'forex',
+        'Strictly Forex Currency Pairs · EUR/USD · GBP/USD · USD/JPY · USD/INR (24/5)',
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {forexAssets.map(renderAssetMiniCard)}
+        </div>
+      )}
+
+      {/* Global Watchlist Quick Access (Each Item Tagged With Its Own Market) */}
+      <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">{t('yourWatchlist')}</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {t('savedInstruments', { count: watchlist.length })} · Each market keeps its own isolated watchlist tab inside its app.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('watchlist')}
+            className="text-xs font-semibold text-blue-600 hover:text-blue-800 whitespace-nowrap"
+          >
+            {t('manageWatchlist')}
+          </button>
+        </div>
+
+        {watchlist.length === 0 ? (
+          <div className="py-5 text-center space-y-1.5">
+            <Star className="w-6 h-6 text-slate-300 mx-auto" />
+            <p className="text-xs font-semibold text-slate-600">{t('watchlistEmpty')}</p>
+            <p className="text-[11px] text-slate-500">{t('watchlistEmptySub')}</p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+            {watchlist.slice(0, 6).map((item) => {
+              const live = allAssetsMap.get(item.assetId);
+              const isUp = (live?.changePercent ?? 0) >= 0;
               return (
                 <button
-                  key={mId}
+                  key={item.assetId}
                   type="button"
-                  onClick={() => onSelectAsset(topAsset)}
-                  className="w-full py-3 flex items-center justify-between gap-3 text-start hover:bg-slate-50 px-2 -mx-2 rounded-xl transition-colors"
+                  onClick={() => {
+                    if (live) onSelectAsset(live);
+                    else onNavigate(item.market);
+                  }}
+                  className="p-3 rounded-xl border border-slate-200 bg-slate-50 hover:bg-white flex items-center justify-between gap-2 text-start transition-colors"
                 >
-                  <div>
-                    <div className="text-sm font-bold text-slate-900">
-                      {topAsset.symbol}{' '}
-                      <span className="text-xs font-normal text-slate-500">· {translateMarketName(t, mId)}</span>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-extrabold text-slate-900 truncate" dir="ltr">
+                        {item.symbol}
+                      </span>
+                      <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${MARKET_BADGE_CLASSES[item.market]}`}>
+                        {translateMarketName(t, item.market)}
+                      </span>
                     </div>
-                    <div className="text-xs text-slate-500">
-                      {topAsset.name} ·{' '}
-                      <span className={`font-semibold ${topBadge.toneClass}`}>{topBadge.label}</span>
-                      {topAsset.lastUpdated && (
-                        <span className="ms-1.5 font-mono tabular-nums text-[11px] text-slate-400">
-                          ({formatQuoteTimestamp(topAsset.lastUpdated)})
-                        </span>
-                      )}
-                    </div>
+                    <div className="text-[11px] text-slate-500 truncate mt-0.5">{item.name}</div>
                   </div>
-                  <div className="text-end font-mono tabular-nums" dir="ltr">
-                    <div className="text-sm font-bold text-slate-900">{formatNativeAssetPrice(topAsset)}</div>
-                    <div className={`text-xs font-semibold ${isUp ? 'text-emerald-600' : 'text-red-600'}`}>
-                      {formatSignedPercent(topAsset.changePercent)}
+                  {live && live.priceNative > 0 ? (
+                    <div className="text-end font-mono tabular-nums shrink-0" dir="ltr">
+                      <div className="text-xs font-bold text-slate-900">{formatNativeAssetPrice(live)}</div>
+                      <div className={`text-[10.5px] font-bold ${isUp ? 'text-[#089981]' : 'text-[#F23645]'}`}>
+                        {formatSignedPercent(live.changePercent)}
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <span className="text-[11px] text-slate-400 shrink-0">{t('openMarket')}</span>
+                  )}
                 </button>
               );
             })}
           </div>
-        </div>
-
-        {/* Watchlist Preview */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">{t('yourWatchlist')}</h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                {t('savedInstruments', { count: watchlist.length })}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('watchlist')}
-              className="text-xs font-semibold text-blue-600 hover:text-blue-800 whitespace-nowrap"
-            >
-              {t('manageWatchlist')}
-            </button>
-          </div>
-
-          {watchlist.length === 0 ? (
-            <div className="py-8 text-center space-y-2">
-              <Star className="w-6 h-6 text-slate-300 mx-auto" />
-              <p className="text-sm text-slate-600 font-medium">{t('watchlistEmpty')}</p>
-              <p className="text-xs text-slate-500">{t('watchlistEmptySub')}</p>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {watchlist.slice(0, 5).map((item) => {
-                const live = allAssetsMap.get(item.assetId);
-                const isUp = (live?.changePercent ?? 0) >= 0;
-                return (
-                  <button
-                    key={item.assetId}
-                    type="button"
-                    onClick={() => {
-                      if (live) onSelectAsset(live);
-                      else onNavigate(item.market);
-                    }}
-                    className="w-full py-3 flex items-center justify-between gap-3 text-start hover:bg-slate-50 px-2 -mx-2 rounded-xl transition-colors"
-                  >
-                    <div>
-                      <div className="text-sm font-bold text-slate-900">{item.symbol}</div>
-                      <div className="text-xs text-slate-500">
-                        {item.name} · {translateMarketName(t, item.market)}
-                      </div>
-                    </div>
-                    {live ? (
-                      <div className="text-end font-mono tabular-nums" dir="ltr">
-                        <div className="text-sm font-bold text-slate-900">{formatNativeAssetPrice(live)}</div>
-                        <div className={`text-xs font-semibold ${isUp ? 'text-emerald-600' : 'text-red-600'}`}>
-                          {formatSignedPercent(live.changePercent)}
-                        </div>
-                      </div>
-                    ) : (
-                      <span className="text-xs text-slate-400">{t('openMarket')}</span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        )}
       </section>
     </div>
   );

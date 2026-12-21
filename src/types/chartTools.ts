@@ -6,6 +6,7 @@ export type DrawingToolType =
   | 'cursor'
   | 'trendline'
   | 'hline'
+  | 'vline'
   | 'ray'
   | 'rect'
   | 'fib'

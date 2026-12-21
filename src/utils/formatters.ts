@@ -102,18 +102,22 @@ export function getQuoteStatusLabel(status?: QuoteStatus, dataSource?: 'live' | 
   }
 }
 
-export function indexToSimulatedAsset(idx: MarketIndex): MarketAsset {
-  const assetId = idx.assetId || `india_INDEX_${idx.symbol.replace(/[^a-zA-Z0-9]/g, '_')}`;
+export function indexToSimulatedAsset(idx: MarketIndex, usdInrRate = 84.85): MarketAsset {
+  const mkt: MarketId = idx.market || 'india';
+  const curr: 'INR' | 'USD' = idx.nativeCurrency || (mkt === 'us' ? 'USD' : 'INR');
+  const assetId = idx.assetId || `${mkt}_INDEX_${idx.symbol.replace(/[^a-zA-Z0-9]/g, '_')}`;
+  const priceInr = curr === 'USD' ? Number((idx.value * usdInrRate).toFixed(2)) : idx.value;
   return {
     assetId,
     symbol: idx.symbol,
-    name: `${idx.name} (Simulated Index)`,
-    market: 'india',
+    name: `${idx.name}`,
+    market: mkt,
     exchange: `${idx.exchange} Index`,
-    sectorOrCategory: 'Simulated Index',
-    nativeCurrency: 'INR',
+    sectorOrCategory: 'Index',
+    nativeCurrency: curr,
     priceNative: idx.value,
-    priceInr: idx.value,
+    priceUsd: curr === 'USD' ? idx.value : undefined,
+    priceInr,
     changeValue: idx.pointsChange,
     changePercent: idx.changePercent,
     dayHigh: idx.dayHigh,

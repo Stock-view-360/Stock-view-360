@@ -6,7 +6,7 @@ export type QuoteStatus = 'live' | 'delayed' | 'closed' | 'demo';
 
 export type NativeCurrency = 'INR' | 'USD' | 'FX';
 
-export type ChartTimeframe = '1m' | '5m' | '15m' | '1h' | '4h' | '1D' | '1W' | '1M' | '3M' | '1Y';
+export type ChartTimeframe = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1D' | '1W' | '1M' | '3M' | '1Y';
 
 export type SortOption =
   | 'default'
@@ -68,7 +68,9 @@ export interface MarketIndex {
   assetId?: string;
   symbol: string;
   name: string;
-  exchange: 'NSE' | 'BSE';
+  market?: MarketId;
+  nativeCurrency?: 'INR' | 'USD';
+  exchange: 'NSE' | 'BSE' | 'NASDAQ' | 'S&P' | 'NYSE' | 'INDEX';
   value: number;
   pointsChange: number;
   changePercent: number;

@@ -5,21 +5,30 @@ import {
   ArrowLeft,
   ArrowUpDown,
   ArrowUpRight,
+  Bell,
+  Bitcoin,
   CandlestickChart,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Coins,
+  Globe2,
+  IndianRupee,
   Info,
   Radio,
   RefreshCw,
+  Repeat,
   Search,
   Star,
+  X,
 } from 'lucide-react';
 import { useTrading } from '../context/TradingContext.tsx';
 import { useLanguage } from '../context/LanguageContext.tsx';
 import { apiUrl, hasConfiguredBackend } from '../lib/apiBase.ts';
-import { getFallbackMarketFeed } from '../lib/clientMarketFallback.ts';
-import type { MarketAsset, MarketFeedResponse, MarketId, SortOption } from '../types/market.ts';
+import { getFallbackAsset, getFallbackMarketFeed } from '../lib/clientMarketFallback.ts';
+import { DEMO_US_INDICES } from '../data/demoMarketCatalog.ts';
+import type { MarketAsset, MarketFeedResponse, MarketId, MarketIndex, SortOption } from '../types/market.ts';
 import type { ChartPrefillPayload } from '../types/chartTools.ts';
 import {
   formatInr,
@@ -31,12 +40,32 @@ import {
   translateQuoteStatus,
 } from '../utils/formatters.ts';
 import { InteractiveChart } from './InteractiveChart.tsx';
+import { GrowwDeltaPanels } from './GrowwDeltaPanels.tsx';
 import { DemoTradeModal } from './DemoTradeModal.tsx';
+import {
+  MarketHistoryPanel,
+  MarketPositionsPanel,
+  MarketWatchlistPanel,
+  MarketWorkspaceHeader,
+  type MarketSectionTab,
+} from './MarketWorkspaceTabs.tsx';
+import { MarketSettingsPanel } from './MarketSettingsPanel.tsx';
+import { MARKET_CONFIGS } from '../markets/index.ts';
+import {
+  formatMarketLiveClock,
+  loadMarketPrefs,
+  MARKET_APP_THEMES,
+  type MarketAppPrefs,
+} from '../markets/themes.ts';
+import { evaluateProTriggers } from '../lib/proTradingExtras.ts';
 
 interface MarketScreenProps {
   marketId: MarketId;
   onBack: () => void;
   onSelectAsset: (asset: MarketAsset) => void;
+  onOpenAuth?: () => void;
+  onSwitchMarket?: (market: MarketId) => void;
+  onOpenGlobalSettings?: () => void;
 }
 
 const PAGE_SIZE = 12;
@@ -45,6 +74,9 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
   marketId,
   onBack,
   onSelectAsset,
+  onOpenAuth,
+  onSwitchMarket,
+  onOpenGlobalSettings,
 }) => {
   const {
     feeds,
@@ -54,12 +86,41 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
     refreshMarket,
     isInWatchlist,
     toggleWatchlist,
-    watchlist,
     allAssetsMap,
     account,
     registerAssets,
   } = useTrading();
   const { t } = useLanguage();
+  const appTheme = MARKET_APP_THEMES[marketId];
+  const [sectionTab, setSectionTab] = useState<MarketSectionTab>('overview');
+  const [appPrefs, setAppPrefs] = useState<MarketAppPrefs>(() => loadMarketPrefs(marketId));
+  const [appClockNow, setAppClockNow] = useState<number>(() => Date.now());
+  const [showAppSwitcher, setShowAppSwitcher] = useState(false);
+  const [usIndices, setUsIndices] = useState<MarketIndex[]>(DEMO_US_INDICES);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setAppClockNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    setAppPrefs(loadMarketPrefs(marketId));
+    setShowAppSwitcher(false);
+  }, [marketId]);
+
+  const [triggerNotices, setTriggerNotices] = useState<string[]>([]);
+
+  useEffect(() => {
+    if (allAssetsMap.size === 0) return;
+    const priceMap = new Map<string, number>();
+    allAssetsMap.forEach((a, key) => {
+      if (a.priceNative > 0) priceMap.set(key, a.priceNative);
+    });
+    const hits = evaluateProTriggers(priceMap);
+    if (hits.length > 0) {
+      setTriggerNotices((prev) => [...hits, ...prev].slice(0, 5));
+    }
+  }, [allAssetsMap]);
 
   const [searchInput, setSearchInput] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
@@ -180,7 +241,9 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
   const activeError = queryError || marketErrors[marketId];
 
   const assets = useMemo(() => {
-    const raw = activeFeed?.assets || [];
+    const raw = (activeFeed?.assets || []).filter((item) =>
+      marketId === 'crypto' ? item.symbol.toUpperCase() !== 'BTC' : true
+    );
     return raw.map((item) => {
       const live = allAssetsMap.get(item.assetId);
       if (live && !live.quotePending) {
@@ -190,18 +253,55 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
       }
       return item;
     });
-  }, [activeFeed?.assets, allAssetsMap]);
+  }, [activeFeed?.assets, allAssetsMap, marketId]);
 
   const categories = activeFeed?.categories || [];
   const totalAssetsCount = activeFeed?.totalAssetsCount ?? assets.length;
   const totalPages = activeFeed?.totalPages ?? 1;
   const currentPage = activeFeed?.page ?? page;
 
-  // Separate US Market Watchlist items
-  const usWatchlistItems = useMemo(() => {
-    if (marketId !== 'us') return [];
-    return watchlist.filter((w) => w.market === 'us');
-  }, [marketId, watchlist]);
+  // Hydrate live US benchmark indices (NASDAQ, S&P 500, DOW JONES) for US Market section
+  useEffect(() => {
+    if (marketId !== 'us') return;
+    if (baseFeed?.indices && baseFeed.indices.length > 0) {
+      setUsIndices(baseFeed.indices);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const updated = await Promise.all(
+        DEMO_US_INDICES.map(async (idx) => {
+          try {
+            const { asset } = await getFallbackAsset('us', idx.symbol);
+            if (!asset || asset.priceNative <= 0) return idx;
+            return {
+              ...idx,
+              value: asset.priceNative,
+              pointsChange: asset.changeValue,
+              changePercent: asset.changePercent,
+              dayHigh: asset.dayHigh,
+              dayLow: asset.dayLow,
+              prevClose: asset.prevClose,
+              dataSource: asset.dataSource,
+              quoteStatus: asset.quoteStatus,
+              lastUpdated: asset.lastUpdated,
+              providerLabel: asset.providerLabel,
+            };
+          } catch {
+            return idx;
+          }
+        })
+      );
+      if (!cancelled) setUsIndices(updated);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [marketId, baseFeed?.indices]);
+
+  useEffect(() => {
+    setSectionTab('overview');
+  }, [marketId]);
 
   const titleMap: Record<MarketId, { title: string; subtitle: string }> = {
     india: {
@@ -237,26 +337,17 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
     setSelectedChartSymbol(null);
   }, [marketId]);
 
-  const quickChartSymbols = useMemo(() => {
-    if (marketId === 'india') return ['RELIANCE', 'TCS', 'HDFCBANK', 'INFY', 'ICICIBANK', 'SBIN'];
-    if (marketId === 'us') return ['AAPL', 'MSFT', 'TSLA', 'NVDA', 'GOOGL', 'AMZN', 'META'];
-    if (marketId === 'forex') return ['EUR/USD', 'USD/INR', 'GBP/USD', 'USD/JPY', 'AUD/USD'];
-    if (marketId === 'crypto') return ['ETH', 'SOL', 'XRP', 'BNB', 'DOGE', 'ADA'];
-    return [];
-  }, [marketId]);
+  const marketFolderConfig = MARKET_CONFIGS[marketId];
+
+  const quickChartSymbols = useMemo(
+    () => (marketId === 'bitcoin' ? [] : marketFolderConfig.quickChartSymbols),
+    [marketId, marketFolderConfig]
+  );
 
   const featuredMarketAsset = useMemo(() => {
     if (marketId === 'bitcoin') return undefined;
     const pool = [...(Array.isArray(baseFeed?.assets) ? baseFeed.assets : []), ...assets];
-    const targetSym =
-      selectedChartSymbol ||
-      (marketId === 'crypto'
-        ? 'ETH'
-        : marketId === 'forex'
-          ? 'EUR/USD'
-          : marketId === 'us'
-            ? 'AAPL'
-            : 'RELIANCE');
+    const targetSym = selectedChartSymbol || marketFolderConfig.defaultSymbol;
     const picked =
       pool.find((a) => a.symbol.toUpperCase() === targetSym.toUpperCase()) ||
       pool.find((a) => !a.quotePending && a.priceNative > 0);
@@ -307,56 +398,197 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
     return ms.isOpen ? t('marketOpen') : t('marketClosed');
   }, [activeFeed?.marketStatus, t]);
 
+  const AppIcon =
+    marketId === 'india'
+      ? IndianRupee
+      : marketId === 'us'
+        ? Globe2
+        : marketId === 'bitcoin'
+          ? Bitcoin
+          : marketId === 'crypto'
+            ? Coins
+            : Repeat;
+
   return (
-    <div className="space-y-6">
-      {/* Screen Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label={t('backToHome')}
-            className="min-w-[44px] min-h-[44px] rounded-xl border border-slate-200 bg-white flex items-center justify-center text-slate-700 hover:bg-slate-50 transition-colors"
-          >
-            <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
-          </button>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl sm:text-2xl font-bold text-slate-900">
-                {titleMap[marketId].title}
-              </h1>
-              {activeFeed?.marketStatus && (
-                <span
-                  className={`inline-flex items-center gap-1 text-xs font-bold ${
-                    activeFeed.marketStatus.isOpen ? 'text-emerald-700' : 'text-slate-600'
-                  }`}
-                >
-                  <span
-                    className={`w-2 h-2 rounded-full ${
-                      activeFeed.marketStatus.isOpen ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
-                    }`}
-                  />
-                  {translatedSessionStatus}
-                </span>
-              )}
+    <div className="space-y-5">
+      {triggerNotices.length > 0 && (
+        <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-1.5 shadow-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-900">
+              <Bell className="w-3.5 h-3.5 text-amber-600" />
+              Trigger Alert ({triggerNotices.length})
+            </span>
+            <button
+              type="button"
+              onClick={() => setTriggerNotices([])}
+              aria-label="Dismiss alerts"
+              className="p-1 rounded-lg text-amber-700 hover:bg-amber-100"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {triggerNotices.map((msg, idx) => (
+            <div key={`${msg}-${idx}`} className="text-[11px] font-semibold text-amber-900">
+              {msg}
             </div>
-            <p className="text-xs sm:text-sm text-slate-500">{titleMap[marketId].subtitle}</p>
+          ))}
+        </div>
+      )}
+
+      {/* Unique Branded Standalone Mini-App Hero Header */}
+      <div className={`rounded-2xl p-4 sm:p-5 text-white shadow-sm relative ${appTheme.heroBg}`}>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-start gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label={t('backToHome')}
+              className="min-h-[42px] px-3 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-sm border border-white/20 inline-flex items-center justify-center gap-1.5 text-xs font-bold text-white transition-colors shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4 rtl:rotate-180" />
+              <span className="hidden sm:inline">Apps</span>
+            </button>
+
+            <div className="w-11 h-11 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
+              <AppIcon className="w-5 h-5 text-white" />
+            </div>
+
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold text-white/80">
+                <span>{appTheme.shortBrand}</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums" dir="ltr">
+                  {formatMarketLiveClock(appClockNow, appTheme.timeZoneIana, appTheme.timezone)}
+                </span>
+                {activeFeed?.marketStatus && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-white font-bold">{translatedSessionStatus}</span>
+                  </>
+                )}
+              </div>
+              <h1 className="text-lg sm:text-2xl font-extrabold tracking-tight text-white leading-snug">
+                {appTheme.appTitle}
+              </h1>
+              <p className="text-xs text-white/80 truncate">{appTheme.tagline}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0 relative">
+            {onSwitchMarket && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowAppSwitcher((v) => !v)}
+                  className="min-h-[40px] px-3 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <span>Switch App</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+                {showAppSwitcher && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setShowAppSwitcher(false)}
+                      aria-hidden="true"
+                    />
+                    <div className="absolute end-0 top-full mt-1.5 z-50 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl space-y-0.5">
+                      {(['india', 'us', 'bitcoin', 'crypto', 'forex'] as MarketId[]).map((mId) => {
+                        const mTheme = MARKET_APP_THEMES[mId];
+                        const isCur = mId === marketId;
+                        return (
+                          <button
+                            key={mId}
+                            type="button"
+                            onClick={() => {
+                              setShowAppSwitcher(false);
+                              if (!isCur) onSwitchMarket(mId);
+                            }}
+                            className={`w-full text-start px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-between transition-colors ${
+                              isCur ? mTheme.activeTab : 'text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            <span>{mTheme.appTitle}</span>
+                            {isCur && <span className="text-[10px]">Active</span>}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={isLoading || queryLoading}
+              aria-label={t('refreshQuotes')}
+              className="min-h-[40px] px-3 rounded-xl bg-white text-slate-900 hover:bg-white/90 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoading || queryLoading ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">{t('refreshQuotes')}</span>
+            </button>
           </div>
         </div>
-
-        <button
-          type="button"
-          onClick={handleRefresh}
-          disabled={isLoading || queryLoading}
-          className="min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-700 hover:bg-slate-50 inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-        >
-          <RefreshCw className={`w-3.5 h-3.5 ${isLoading || queryLoading ? 'animate-spin' : ''}`} />
-          {t('refreshQuotes')}
-        </button>
       </div>
 
-      {/* Explicit API Error Banner if Upstream API Failed */}
-      {(activeError || activeFeed?.apiError) && (
+      {/* Independent Per-Market KPI Mini-Dashboard & 5-Tab App Nav */}
+      <MarketWorkspaceHeader
+        marketId={marketId}
+        activeTab={sectionTab}
+        onChangeTab={setSectionTab}
+        assetCountLabel={
+          marketId === 'bitcoin'
+            ? '1 (BTC)'
+            : marketId === 'india'
+              ? `${totalAssetsCount + (baseFeed?.indices?.length || 0)}`
+              : marketId === 'us'
+                ? `${totalAssetsCount + usIndices.length}`
+                : `${totalAssetsCount}`
+        }
+      />
+
+      {sectionTab === 'watchlist' && (
+        <MarketWatchlistPanel
+          marketId={marketId}
+          onSelectAsset={onSelectAsset}
+          onTrade={(asset, side) => setTradeModalState({ asset, side })}
+          onGoOverview={() => setSectionTab('overview')}
+        />
+      )}
+
+      {sectionTab === 'positions' && (
+        <MarketPositionsPanel
+          marketId={marketId}
+          onSelectAsset={onSelectAsset}
+          onOpenAuth={onOpenAuth}
+          onGoOverview={() => setSectionTab('overview')}
+        />
+      )}
+
+      {sectionTab === 'history' && (
+        <MarketHistoryPanel marketId={marketId} onOpenAuth={onOpenAuth} />
+      )}
+
+      {sectionTab === 'settings' && (
+        <MarketSettingsPanel
+          marketId={marketId}
+          prefs={appPrefs}
+          onChangePrefs={(next) => {
+            setAppPrefs(next);
+            if (marketId === 'bitcoin' || marketId === 'crypto') {
+              setCryptoCurrency(next.displayCurrency);
+            }
+          }}
+          onOpenGlobalSettings={onOpenGlobalSettings}
+        />
+      )}
+
+      {sectionTab === 'overview' && (
+        <>
+          {/* Explicit API Error Banner if Upstream API Failed */}
+          {(activeError || activeFeed?.apiError) && (
         <div className="p-4 rounded-xl border border-red-200 bg-red-50 text-xs text-red-800 flex items-center justify-between gap-3">
           <div className="flex items-start gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-600" />
@@ -561,7 +793,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                     currency="INR"
                     asset={simAsset}
                     valueFormat="index"
-                    timeframes={['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+                    timeframes={['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
                     height={230}
                     compact
                     assetName={rawIdx.name}
@@ -578,88 +810,117 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
         </section>
       )}
 
-      {/* SEPARATE US MARKET WATCHLIST (Screen 3) */}
-      {marketId === 'us' && (
-        <section className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-bold text-slate-900">{t('usWatchlist')}</h2>
-              <p className="text-xs text-slate-500">
-                {t('usWatchlistSub', { count: usWatchlistItems.length })}
-              </p>
-            </div>
+      {/* US MARKET BENCHMARK INDICES: NASDAQ, S&P 500, DOW JONES with Demo BUY/SELL & Live Charts */}
+      {marketId === 'us' && usIndices.length > 0 && (
+        <section className="space-y-3" aria-label="US Market Indices">
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-slate-900">
+              US Market Indices (NASDAQ · S&amp;P 500 · DOW JONES)
+            </h2>
+            <p className="text-xs text-slate-500">
+              Live US benchmark charts &amp; practice index trading — strictly isolated inside US Market.
+            </p>
           </div>
 
-          {usWatchlistItems.length === 0 ? (
-            <p className="text-xs text-slate-500 py-2">{t('usWatchlistEmpty')}</p>
-          ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              {usWatchlistItems.map((item) => {
-                const live = allAssetsMap.get(item.assetId);
-                const fallbackAsset: MarketAsset = live || {
-                  assetId: item.assetId,
-                  symbol: item.symbol,
-                  name: item.name,
-                  market: 'us',
-                  exchange: 'NASDAQ',
-                  sectorOrCategory: 'US Equities',
-                  nativeCurrency: 'USD',
-                  priceNative: 0,
-                  priceUsd: 0,
-                  priceInr: 0,
-                  changeValue: 0,
-                  changePercent: 0,
-                  dayHigh: 0,
-                  dayLow: 0,
-                  prevClose: 0,
-                  volumeLabel: '',
-                  marketCapLabel: '',
-                  lotOrUnitLabel: 'Shares',
-                  quotePending: true,
-                  dataSource: 'live',
-                };
-                const isUp = (live?.changePercent ?? 0) >= 0;
-                return (
-                  <div
-                    key={item.assetId}
-                    className="rounded-xl border border-slate-200 bg-slate-50 p-3 flex items-center justify-between gap-2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelectAsset(fallbackAsset)}
-                      className="text-start min-w-0 flex-1"
-                    >
-                      <div className="text-sm font-bold text-slate-900 truncate" dir="ltr">
-                        {item.symbol}
-                      </div>
-                      <div className="text-[11px] text-slate-500 truncate">{item.name}</div>
-                      {live && !live.quotePending && live.priceNative > 0 ? (
-                        <div className="flex items-center gap-2 mt-1 font-mono tabular-nums text-xs" dir="ltr">
-                          <span className="font-bold text-slate-900">{formatUsd(live.priceNative)}</span>
-                          <span className={isUp ? 'text-emerald-600 font-semibold' : 'text-red-600 font-semibold'}>
-                            {formatSignedPercent(live.changePercent)}
-                          </span>
-                        </div>
-                      ) : (
-                        <span className="text-[11px] text-blue-700 font-semibold mt-1 inline-block">
-                          {t('openLiveQuote')}
-                        </span>
-                      )}
-                    </button>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            {usIndices.map((rawIdx) => {
+              const baseSim = indexToSimulatedAsset(rawIdx, activeFeed?.usdInrRate || 84.85);
+              const simAsset = allAssetsMap.get(baseSim.assetId) || baseSim;
+              const isPositive = simAsset.changeValue >= 0;
+              const idxBadge = translateQuoteStatus(t, simAsset.quoteStatus, simAsset.dataSource);
 
+              return (
+                <div
+                  key={rawIdx.indexId}
+                  className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                        <span className="font-extrabold text-slate-900 text-sm" dir="ltr">
+                          {rawIdx.name}
+                        </span>
+                        <span className={`font-bold ${idxBadge.toneClass}`}>{idxBadge.label}</span>
+                      </div>
+                      <div
+                        className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-slate-900 mt-1"
+                        dir="ltr"
+                      >
+                        {simAsset.priceNative.toLocaleString('en-US', {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="text-end font-mono tabular-nums shrink-0" dir="ltr">
+                      <div
+                        className={`inline-flex items-center gap-0.5 text-xs font-bold ${
+                          isPositive ? 'text-[#089981]' : 'text-[#F23645]'
+                        }`}
+                      >
+                        {isPositive ? (
+                          <ArrowUpRight className="w-3.5 h-3.5" />
+                        ) : (
+                          <ArrowDownRight className="w-3.5 h-3.5" />
+                        )}
+                        {isPositive ? '+' : ''}
+                        {simAsset.changeValue.toFixed(2)}
+                      </div>
+                      <div
+                        className={`text-[11px] font-bold ${
+                          isPositive ? 'text-[#089981]' : 'text-[#F23645]'
+                        }`}
+                      >
+                        {formatSignedPercent(simAsset.changePercent)}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={() => void toggleWatchlist(fallbackAsset)}
-                      aria-label={t('inWatchlist')}
-                      className="min-w-[36px] min-h-[36px] rounded-lg flex items-center justify-center text-amber-500 hover:bg-amber-50"
+                      onClick={() => setTradeModalState({ asset: simAsset, side: 'BUY' })}
+                      className="flex-1 min-h-[36px] rounded-xl bg-[#089981] hover:bg-[#07826d] text-white text-xs font-bold"
                     >
-                      <Star className="w-4 h-4 fill-amber-500" />
+                      {t('demoBuy')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTradeModalState({ asset: simAsset, side: 'SELL' })}
+                      className="flex-1 min-h-[36px] rounded-xl bg-[#F23645] hover:bg-[#d82a39] text-white text-xs font-bold"
+                    >
+                      {t('demoSell')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectAsset(simAsset)}
+                      className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold"
+                    >
+                      {t('details')}
                     </button>
                   </div>
-                );
-              })}
-            </div>
-          )}
+
+                  <InteractiveChart
+                    marketId="us"
+                    symbol={rawIdx.symbol}
+                    currency="USD"
+                    asset={simAsset}
+                    valueFormat="index"
+                    timeframes={['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+                    height={190}
+                    compact
+                    assetName={rawIdx.name}
+                    livePrice={simAsset.priceNative}
+                    liveChangePercent={simAsset.changePercent}
+                    liveUpdatedAt={simAsset.lastUpdated}
+                    onBuy={(prefill) => setTradeModalState({ asset: simAsset, side: 'BUY', prefill })}
+                    onSell={(prefill) => setTradeModalState({ asset: simAsset, side: 'SELL', prefill })}
+                  />
+                </div>
+              );
+            })}
+          </div>
         </section>
       )}
 
@@ -808,13 +1069,19 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
           </div>
 
           <InteractiveChart
+            key={`btc-${appPrefs.defaultTimeframe}-${appPrefs.showMA}-${appPrefs.showVolume}-${appPrefs.showRSI}-${appPrefs.showMACD}`}
             marketId="bitcoin"
             symbol="BTC"
             currency={cryptoCurrency}
             asset={btcAsset}
-            timeframes={['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+            timeframes={['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
             height={360}
             assetName="Bitcoin"
+            initialTimeframe={appPrefs.defaultTimeframe}
+            initialShowMA={appPrefs.showMA}
+            initialShowVolume={appPrefs.showVolume}
+            initialShowRSI={appPrefs.showRSI}
+            initialShowMACD={appPrefs.showMACD}
             livePrice={
               cryptoCurrency === 'INR'
                 ? btcAsset.priceInr
@@ -824,6 +1091,19 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
             liveUpdatedAt={btcAsset.lastUpdated}
             onBuy={(prefill) => setTradeModalState({ asset: btcAsset, side: 'BUY', prefill })}
             onSell={(prefill) => setTradeModalState({ asset: btcAsset, side: 'SELL', prefill })}
+          />
+
+          <GrowwDeltaPanels
+            asset={btcAsset}
+            hasPrice={Boolean(btcAsset.priceNative > 0 && !btcAsset.quotePending)}
+            defaultTab="delta_depth"
+            onSelectLimitPrice={(side, priceNative) =>
+              setTradeModalState({
+                asset: btcAsset,
+                side,
+                prefill: { orderType: 'LIMIT', limitPriceNative: priceNative },
+              })
+            }
           />
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
@@ -958,7 +1238,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                           onClick={() => setSelectedChartSymbol(sym)}
                           className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
                             active
-                              ? 'bg-blue-600 text-white'
+                              ? appTheme.activeTab
                               : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                           }`}
                         >
@@ -970,13 +1250,19 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                 )}
 
                 <InteractiveChart
+                  key={`${marketId}-${featuredMarketAsset.symbol}-${appPrefs.defaultTimeframe}-${appPrefs.showMA}-${appPrefs.showVolume}-${appPrefs.showRSI}-${appPrefs.showMACD}`}
                   marketId={marketId}
                   symbol={featuredMarketAsset.symbol}
                   currency={chartCurr}
                   asset={featuredMarketAsset}
-                  timeframes={['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+                  timeframes={['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
                   height={350}
                   assetName={featuredMarketAsset.name}
+                  initialTimeframe={appPrefs.defaultTimeframe}
+                  initialShowMA={appPrefs.showMA}
+                  initialShowVolume={appPrefs.showVolume}
+                  initialShowRSI={appPrefs.showRSI}
+                  initialShowMACD={appPrefs.showMACD}
                   livePrice={liveChartNum > 0 ? liveChartNum : undefined}
                   liveChangePercent={featuredMarketAsset.changePercent}
                   liveUpdatedAt={featuredMarketAsset.lastUpdated}
@@ -985,6 +1271,22 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                   }
                   onSell={(prefill) =>
                     setTradeModalState({ asset: featuredMarketAsset, side: 'SELL', prefill })
+                  }
+                />
+
+                <GrowwDeltaPanels
+                  key={`${marketId}-${featuredMarketAsset.symbol}`}
+                  asset={featuredMarketAsset}
+                  hasPrice={Boolean(
+                    featuredMarketAsset.priceNative > 0 && !featuredMarketAsset.quotePending
+                  )}
+                  defaultTab={marketFolderConfig.defaultPanelTab}
+                  onSelectLimitPrice={(side, priceNative) =>
+                    setTradeModalState({
+                      asset: featuredMarketAsset,
+                      side,
+                      prefill: { orderType: 'LIMIT', limitPriceNative: priceNative },
+                    })
                   }
                 />
               </>
@@ -1389,6 +1691,8 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
             </div>
           )}
         </div>
+      )}
+        </>
       )}
 
       {tradeModalState && (
