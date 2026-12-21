@@ -2740,7 +2740,7 @@ async function resolveSingleAssetQuote(
 
 function formatChartLabel(tsMs: number, timeframe: ChartTimeframe, marketId: MarketId): string {
   const d = new Date(tsMs);
-  const isIntraday = ['1m', '5m', '15m', '1h'].includes(timeframe);
+  const isIntraday = ['1m', '5m', '15m', '1h', '4h'].includes(timeframe);
   const timeZone =
     marketId === 'india' ? 'Asia/Kolkata' : marketId === 'us' ? 'America/New_York' : 'UTC';
   const locale = marketId === 'us' ? 'en-US' : 'en-IN';
@@ -2762,6 +2762,35 @@ function formatChartLabel(tsMs: number, timeframe: ChartTimeframe, marketId: Mar
   });
 }
 
+function aggregateHourlyTo4hServer(points: ChartPoint[], marketId: MarketId): ChartPoint[] {
+  const bucketMs = 4 * 60 * 60_000;
+  const buckets = new Map<number, ChartPoint>();
+  const sorted = [...points].sort((a, b) => a.timestamp - b.timestamp);
+  for (const pt of sorted) {
+    const bucketTs = Math.floor(pt.timestamp / bucketMs) * bucketMs;
+    const existing = buckets.get(bucketTs);
+    if (!existing) {
+      buckets.set(bucketTs, {
+        timestamp: bucketTs,
+        label: formatChartLabel(bucketTs, '4h', marketId),
+        open: pt.open,
+        high: pt.high,
+        low: pt.low,
+        close: pt.close,
+        volume: pt.volume,
+      });
+    } else {
+      existing.high = Math.max(existing.high, pt.high);
+      existing.low = Math.min(existing.low, pt.low);
+      existing.close = pt.close;
+      if (typeof pt.volume === 'number' && Number.isFinite(pt.volume)) {
+        existing.volume = (existing.volume ?? 0) + pt.volume;
+      }
+    }
+  }
+  return Array.from(buckets.values()).sort((a, b) => a.timestamp - b.timestamp);
+}
+
 async function getChartFeed(
   marketId: MarketId,
   symbol: string,
@@ -2773,7 +2802,7 @@ async function getChartFeed(
   const cacheKey = hasBefore
     ? `chart_${marketId}_${symbol}_${timeframe}_${currency}_b${Math.floor(beforeTs! / 60_000)}`
     : `chart_${marketId}_${symbol}_${timeframe}_${currency}`;
-  const isIntraday = ['1m', '5m', '15m', '1h'].includes(timeframe);
+  const isIntraday = ['1m', '5m', '15m', '1h', '4h'].includes(timeframe);
   const cached = chartCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.data;
@@ -2782,7 +2811,7 @@ async function getChartFeed(
   const { rate: usdInrRate } = await getLiveUsdInrRate();
   const marketStatus = getMarketStatus(marketId);
 
-  // 1) Binance Public Klines for Bitcoin & Crypto (supports true 1m, 5m, 15m, 1h, 1D, 1W, 1M, 3M, 1Y)
+  // 1) Binance Public Klines for Bitcoin & Crypto (supports true 1m, 5m, 15m, 1h, 4h, 1D, 1W, 1M, 3M, 1Y)
   if (marketId === 'bitcoin' || marketId === 'crypto') {
     const cleanSym = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
     const binanceIntervalMap: Record<ChartTimeframe, { interval: string; limit: number }> = {
@@ -2790,6 +2819,7 @@ async function getChartFeed(
       '5m': { interval: '5m', limit: 500 },
       '15m': { interval: '15m', limit: 500 },
       '1h': { interval: '1h', limit: 500 },
+      '4h': { interval: '4h', limit: 500 },
       '1D': { interval: '1d', limit: 500 },
       '1W': { interval: '1w', limit: 260 },
       '1M': { interval: '1M', limit: 120 },
@@ -2851,6 +2881,7 @@ async function getChartFeed(
       '5m': { interval: '5min', outputsize: 180 },
       '15m': { interval: '15min', outputsize: 180 },
       '1h': { interval: '1h', outputsize: 180 },
+      '4h': { interval: '4h', outputsize: 240 },
       '1D': { interval: '15min', outputsize: 140 },
       '1W': { interval: '1h', outputsize: 180 },
       '1M': { interval: '1day', outputsize: 120 },
@@ -2936,11 +2967,12 @@ async function getChartFeed(
     '5m': { interval: '5m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },
     '15m': { interval: '15m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },
     '1h': { interval: '60m', range: '3mo', pageSpanSec: 90 * 86_400, canPage: true },
-    '1D': { interval: '1d', range: '2y', pageSpanSec: 730 * 86_400, canPage: true },
-    '1W': { interval: '1wk', range: '5y', pageSpanSec: 5 * 365 * 86_400, canPage: true },
-    '1M': { interval: '1mo', range: 'max', pageSpanSec: 15 * 365 * 86_400, canPage: false },
-    '3M': { interval: '1d', range: '1y', pageSpanSec: 365 * 86_400, canPage: true },
-    '1Y': { interval: '1wk', range: '5y', pageSpanSec: 5 * 365 * 86_400, canPage: true },
+    '4h': { interval: '60m', range: '6mo', pageSpanSec: 180 * 86_400, canPage: true },
+    '1D': { interval: '1d', range: '5y', pageSpanSec: 5 * 365 * 86_400, canPage: true },
+    '1W': { interval: '1wk', range: '10y', pageSpanSec: 10 * 365 * 86_400, canPage: true },
+    '1M': { interval: '1mo', range: 'max', pageSpanSec: 20 * 365 * 86_400, canPage: false },
+    '3M': { interval: '1d', range: '2y', pageSpanSec: 2 * 365 * 86_400, canPage: true },
+    '1Y': { interval: '1wk', range: '10y', pageSpanSec: 10 * 365 * 86_400, canPage: true },
   };
   const yCfg = yahooIntervalMap[timeframe];
   const ySym = toYahooSymbol(marketId, symbol);
@@ -3011,10 +3043,13 @@ async function getChartFeed(
           });
         }
 
+        // Yahoo Finance v8 does not support interval=4h directly, so aggregate 60m bars into 4h OHLCV candles
+        const normalizedPoints =
+          timeframe === '4h' ? aggregateHourlyTo4hServer(rawPoints, marketId) : rawPoints;
         // Keep deep historical window (up to 1000 candles) for true TradingView scroll-back, indicators & zoom
         const filteredPoints = hasBefore
-          ? rawPoints.filter((pt) => pt.timestamp < beforeTs!)
-          : rawPoints;
+          ? normalizedPoints.filter((pt) => pt.timestamp < beforeTs!)
+          : normalizedPoints;
         const points = filteredPoints.length > 1000 ? filteredPoints.slice(-1000) : filteredPoints;
         if (points.length >= 1) {
           const chartQuoteStatus: QuoteStatus = !marketStatus.isOpen
@@ -3057,7 +3092,7 @@ async function getChartFeed(
     const feed = await getMarketFeed(marketId, symbol);
     const asset = feed.assets.find((a) => a.symbol.toLowerCase() === symbol.toLowerCase());
     if (asset?.coinGeckoId) {
-      const days = timeframe === '1W' ? '7' : timeframe === '1M' ? '30' : timeframe === '3M' ? '90' : timeframe === '1Y' ? '365' : '1';
+      const days = timeframe === '4h' ? '14' : timeframe === '1W' ? '7' : timeframe === '1M' ? '30' : timeframe === '3M' ? '90' : timeframe === '1Y' ? '365' : '1';
       const vs = currency === 'INR' ? 'inr' : 'usd';
       try {
         const data = (await fetchJsonWithTimeout(
@@ -3113,10 +3148,10 @@ async function getChartFeed(
   }
 
   // 4) Frankfurter FX historical fallback for multi-day FX ranges
-  if (marketId === 'forex' && !hasBefore && ['1D', '1W', '1M', '3M', '1Y'].includes(timeframe)) {
+  if (marketId === 'forex' && !hasBefore && ['4h', '1D', '1W', '1M', '3M', '1Y'].includes(timeframe)) {
     const [base, quote] = symbol.split('/');
     if (base && quote) {
-      const daysBack = timeframe === '1D' ? 365 : timeframe === '1W' ? 730 : timeframe === '1M' ? 1460 : timeframe === '3M' ? 365 : 730;
+      const daysBack = timeframe === '4h' ? 90 : timeframe === '1D' ? 365 : timeframe === '1W' ? 730 : timeframe === '1M' ? 1460 : timeframe === '3M' ? 365 : 730;
       const start = new Date(Date.now() - daysBack * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
       try {
         const hist = (await fetchJsonWithTimeout(
@@ -3540,7 +3575,7 @@ async function startServer() {
   app.get('/api/chart/:marketId/:symbol', async (req, res) => {
     const marketId = req.params.marketId as MarketId;
     const symbol = req.params.symbol;
-    const validRanges: ChartTimeframe[] = ['1m', '5m', '15m', '1h', '1D', '1W', '1M', '3M', '1Y'];
+    const validRanges: ChartTimeframe[] = ['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y'];
     const timeframe = (validRanges.includes(String(req.query.range) as ChartTimeframe)
       ? req.query.range
       : '5m') as ChartTimeframe;

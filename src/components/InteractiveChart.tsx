@@ -102,7 +102,7 @@ interface InteractiveChartProps {
   onSell?: (prefill?: ChartPrefillPayload) => void;
 }
 
-const DEFAULT_TIMEFRAMES: ChartTimeframe[] = ['1m', '5m', '15m', '1h', '1D', '1W', '1M', '3M', '1Y'];
+const DEFAULT_TIMEFRAMES: ChartTimeframe[] = ['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y'];
 
 const BULL_COLOR = '#089981';
 const BEAR_COLOR = '#F23645';
@@ -166,6 +166,7 @@ const DEFAULT_TF_MS: Record<ChartTimeframe, number> = {
   '5m': 5 * 60_000,
   '15m': 15 * 60_000,
   '1h': 60 * 60_000,
+  '4h': 4 * 60 * 60_000,
   '1D': 86_400_000,
   '1W': 7 * 86_400_000,
   '1M': 30 * 86_400_000,
@@ -205,7 +206,7 @@ function formatProjectedTimeLabel(
   marketId: MarketId
 ): string {
   const d = new Date(tsMs);
-  const isIntraday = ['1m', '5m', '15m', '1h'].includes(timeframe);
+  const isIntraday = ['1m', '5m', '15m', '1h', '4h'].includes(timeframe);
   const timeZone =
     marketId === 'india' ? 'Asia/Kolkata' : marketId === 'us' ? 'America/New_York' : 'UTC';
   const locale = marketId === 'us' ? 'en-US' : 'en-IN';
@@ -807,7 +808,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
   // Auto-poll intraday feeds every 20s when market is live
   useEffect(() => {
-    const isIntraday = ['1m', '5m', '15m', '1h'].includes(timeframe);
+    const isIntraday = ['1m', '5m', '15m', '1h', '4h'].includes(timeframe);
     if (!isIntraday || chartData?.quoteStatus !== 'live') return;
     const timer = setInterval(() => {
       void loadChart(true);
@@ -3678,7 +3679,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     >
       {/* Top Terminal Header: Symbol, Live Market Price, Trade@Price + Theme + Refresh + Fullscreen */}
       <div
-        className={`px-3 sm:px-4 py-2 border-b flex flex-wrap items-center justify-between gap-2 ${palette.toolbarBg}`}
+        className={`px-2.5 sm:px-4 ${isFullscreen ? 'py-1 sm:py-1.5 flex-nowrap overflow-x-auto no-scrollbar' : 'py-2 flex-wrap'} border-b flex items-center justify-between gap-2 ${palette.toolbarBg}`}
       >
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -3843,7 +3844,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       )}
 
       {/* Toolbar Row 2: Timeframes | Chart Style | Indicators Dropdown | Tools Dock Toggle | Crosshair | Zoom */}
-      <div className={`px-2.5 sm:px-4 py-1.5 border-b flex flex-wrap items-center justify-between gap-1.5 relative ${palette.toolbarBg}`}>
+      <div className={`px-2 sm:px-4 ${isFullscreen ? 'py-1 flex-nowrap overflow-x-auto no-scrollbar' : 'py-1.5 flex-wrap'} border-b flex items-center justify-between gap-1.5 relative ${palette.toolbarBg}`}>
         {/* Scrollable Timeframes */}
         <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full" dir="ltr">
           {timeframes.map((tf) => (
@@ -3910,11 +3911,29 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             <span className="hidden sm:inline">{t('toolsBtn')}</span>
           </button>
 
-          {/* Quick Pane Shortcuts */}
+          {/* Quick Indicator & Pane Shortcuts (visible on mobile & landscape too) */}
+          <button
+            type="button"
+            onClick={() => setShowMA((v) => !v)}
+            className={`inline-flex min-h-[30px] px-2 rounded-md border text-[11px] font-bold items-center transition-colors whitespace-nowrap shrink-0 ${
+              showMA ? palette.indActive : palette.indIdle
+            }`}
+          >
+            MA
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowVolume((v) => !v)}
+            className={`inline-flex min-h-[30px] px-2 rounded-md border text-[11px] font-bold items-center transition-colors whitespace-nowrap shrink-0 ${
+              showVolume ? palette.indActive : palette.indIdle
+            }`}
+          >
+            VOL
+          </button>
           <button
             type="button"
             onClick={() => setShowRSI((v) => !v)}
-            className={`hidden md:inline-flex min-h-[32px] px-2 rounded-md border text-[11px] font-bold items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex min-h-[30px] px-2 rounded-md border text-[11px] font-bold items-center gap-1 transition-colors whitespace-nowrap shrink-0 ${
               showRSI ? palette.indActive : palette.indIdle
             }`}
           >
@@ -3924,7 +3943,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           <button
             type="button"
             onClick={() => setShowMACD((v) => !v)}
-            className={`hidden md:inline-flex min-h-[32px] px-2 rounded-md border text-[11px] font-bold items-center transition-colors whitespace-nowrap shrink-0 ${
+            className={`inline-flex min-h-[30px] px-2 rounded-md border text-[11px] font-bold items-center transition-colors whitespace-nowrap shrink-0 ${
               showMACD ? palette.indActive : palette.indIdle
             }`}
           >
@@ -4182,7 +4201,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                       {inspectedPoint.timestamp
                         ? new Date(inspectedPoint.timestamp).toLocaleString(
                             marketId === 'us' ? 'en-US' : 'en-IN',
-                            ['1m', '5m', '15m', '1h'].includes(timeframe)
+                            ['1m', '5m', '15m', '1h', '4h'].includes(timeframe)
                               ? {
                                   day: '2-digit',
                                   month: 'short',

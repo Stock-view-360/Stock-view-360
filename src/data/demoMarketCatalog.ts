@@ -137,6 +137,43 @@ export const DEMO_INDIA_STOCKS: MarketAsset[] = [
   makeIndiaStock('TITAN', 'Titan Company Ltd', 'NSE', 'FMCG & Consumer', 3482.00, 0.91, '1.08M', '₹3.09L Cr'),
   makeIndiaStock('ASIANPAINT', 'Asian Paints Ltd', 'NSE', 'FMCG & Consumer', 2410.75, -1.15, '1.64M', '₹2.31L Cr'),
   makeIndiaStock('ZOMATO', 'Zomato Ltd', 'NSE', 'Consumer Tech', 284.30, 2.34, '34.2M', '₹2.51L Cr'),
+  // Remaining Nifty 50 & major NSE/BSE listed companies
+  makeIndiaStock('ADANIENT', 'Adani Enterprises Ltd', 'NSE', 'Energy & Infra', 2412.60, 1.18, '2.84M', '₹2.78L Cr'),
+  makeIndiaStock('APOLLOHOSP', 'Apollo Hospitals Enterprise', 'NSE', 'Pharma & Healthcare', 6845.20, 0.92, '420K', '₹98.4K Cr'),
+  makeIndiaStock('BAJAJ-AUTO', 'Bajaj Auto Ltd', 'NSE', 'Auto & EV', 8920.50, 0.76, '610K', '₹2.49L Cr'),
+  makeIndiaStock('BAJAJFINSV', 'Bajaj Finserv Ltd', 'NSE', 'Banking & Finance', 1642.80, 1.04, '1.92M', '₹2.62L Cr'),
+  makeIndiaStock('BEL', 'Bharat Electronics Ltd', 'NSE', 'Defence & PSU', 298.40, 2.12, '18.5M', '₹2.18L Cr'),
+  makeIndiaStock('BPCL', 'Bharat Petroleum Corp Ltd', 'NSE', 'Energy & Infra', 294.75, -0.45, '8.20M', '₹1.28L Cr'),
+  makeIndiaStock('BRITANNIA', 'Britannia Industries Ltd', 'NSE', 'FMCG & Consumer', 4912.30, 0.38, '340K', '₹1.18L Cr'),
+  makeIndiaStock('COALINDIA', 'Coal India Ltd', 'NSE', 'Metals & Materials', 402.85, 0.64, '7.45M', '₹2.48L Cr'),
+  makeIndiaStock('EICHERMOT', 'Eicher Motors Ltd', 'NSE', 'Auto & EV', 4892.00, 1.21, '540K', '₹1.34L Cr'),
+  makeIndiaStock('GRASIM', 'Grasim Industries Ltd', 'NSE', 'Metals & Materials', 2584.40, 0.57, '720K', '₹1.75L Cr'),
+  makeIndiaStock('HAL', 'Hindustan Aeronautics Ltd', 'NSE', 'Defence & PSU', 4285.90, 1.84, '2.15M', '₹2.86L Cr'),
+  makeIndiaStock('HDFCLIFE', 'HDFC Life Insurance Co Ltd', 'NSE', 'Banking & Finance', 628.40, -0.32, '3.40M', '₹1.35L Cr'),
+  makeIndiaStock('HEROMOTOCO', 'Hero MotoCorp Ltd', 'NSE', 'Auto & EV', 4412.60, 0.68, '680K', '₹88.2K Cr'),
+  makeIndiaStock('HINDALCO', 'Hindalco Industries Ltd', 'NSE', 'Metals & Materials', 632.80, -0.88, '5.62M', '₹1.42L Cr'),
+  makeIndiaStock('INDUSINDBK', 'IndusInd Bank Ltd', 'NSE', 'Banking & Finance', 984.20, -1.14, '6.18M', '₹76.7K Cr'),
+  makeIndiaStock('IRCTC', 'IRCTC Ltd', 'NSE', 'Consumer Tech', 814.50, 0.96, '2.95M', '₹65.1K Cr'),
+  makeIndiaStock('JIOFIN', 'Jio Financial Services Ltd', 'NSE', 'Banking & Finance', 312.65, 1.48, '14.2M', '₹1.98L Cr'),
+  makeIndiaStock('LTIM', 'LTIMindtree Ltd', 'NSE', 'IT & Tech', 5812.40, 0.85, '490K', '₹1.72L Cr'),
+  makeIndiaStock('NESTLEIND', 'Nestle India Ltd', 'NSE', 'FMCG & Consumer', 2248.90, 0.41, '820K', '₹2.17L Cr'),
+  makeIndiaStock('ONGC', 'Oil & Natural Gas Corp Ltd', 'NSE', 'Energy & Infra', 256.30, -0.62, '16.4M', '₹3.22L Cr'),
+  makeIndiaStock('SBILIFE', 'SBI Life Insurance Co Ltd', 'NSE', 'Banking & Finance', 1468.20, 0.53, '1.12M', '₹1.47L Cr'),
+  makeIndiaStock('SHRIRAMFIN', 'Shriram Finance Ltd', 'NSE', 'Banking & Finance', 2964.80, 1.32, '1.24M', '₹1.11L Cr'),
+  makeIndiaStock('TATACONSUM', 'Tata Consumer Products Ltd', 'NSE', 'FMCG & Consumer', 942.50, 0.72, '1.56M', '₹93.2K Cr'),
+  makeIndiaStock('TRENT', 'Trent Ltd', 'NSE', 'FMCG & Consumer', 6894.00, 2.04, '980K', '₹2.45L Cr'),
+  makeIndiaStock('ULTRACEMCO', 'UltraTech Cement Ltd', 'NSE', 'Metals & Materials', 11420.00, 0.89, '290K', '₹3.30L Cr'),
+  makeIndiaStock('VEDL', 'Vedanta Ltd', 'NSE', 'Metals & Materials', 462.15, -0.58, '9.84M', '₹1.80L Cr'),
+  makeIndiaStock('PNB', 'Punjab National Bank', 'NSE', 'Banking & Finance', 102.40, 0.94, '22.8M', '₹1.17L Cr'),
+  makeIndiaStock('BANKBARODA', 'Bank of Baroda', 'NSE', 'Banking & Finance', 244.80, 0.61, '11.4M', '₹1.26L Cr'),
+  makeIndiaStock('PIDILITIND', 'Pidilite Industries Ltd', 'NSE', 'FMCG & Consumer', 3012.50, 0.48, '430K', '₹1.53L Cr'),
+  makeIndiaStock('DLF', 'DLF Ltd', 'NSE', 'Energy & Infra', 842.60, 1.15, '4.12M', '₹2.08L Cr'),
+  makeIndiaStock('SUZLON', 'Suzlon Energy Ltd', 'NSE', 'Energy & Infra', 64.25, 2.45, '42.6M', '₹87.6K Cr'),
+  makeIndiaStock('YESBANK', 'Yes Bank Ltd', 'NSE', 'Banking & Finance', 20.85, -0.48, '64.2M', '₹65.4K Cr'),
+  makeIndiaStock('PAYTM', 'One 97 Communications (Paytm)', 'NSE', 'Consumer Tech', 942.80, 1.62, '5.84M', '₹60.1K Cr'),
+  makeIndiaStock('DMART', 'Avenue Supermarts (DMart)', 'NSE', 'FMCG & Consumer', 3684.00, -0.74, '610K', '₹2.40L Cr'),
+  makeIndiaStock('INDIGO', 'InterGlobe Aviation (IndiGo)', 'NSE', 'Auto & EV', 4328.50, 1.38, '890K', '₹1.67L Cr'),
+  makeIndiaStock('SIEMENS', 'Siemens Ltd', 'NSE', 'Energy & Infra', 6912.00, 0.91, '310K', '₹2.46L Cr'),
   makeIndiaStock('RELIANCE.BO', 'Reliance Industries Ltd (BSE)', 'BSE', 'Energy & Infra', 1284.10, 1.43, '842K', '₹17.38L Cr'),
   makeIndiaStock('TCS.BO', 'Tata Consultancy Services (BSE)', 'BSE', 'IT & Tech', 4185.60, 1.30, '215K', '₹15.14L Cr'),
   makeIndiaStock('HDFCBANK.BO', 'HDFC Bank Ltd (BSE)', 'BSE', 'Banking & Finance', 1812.40, -0.55, '690K', '₹13.84L Cr'),
@@ -149,6 +186,16 @@ export const DEMO_INDIA_STOCKS: MarketAsset[] = [
   makeIndiaStock('ITC.BO', 'ITC Ltd (BSE)', 'BSE', 'FMCG & Consumer', 472.15, 0.79, '1.24M', '₹5.91L Cr'),
   makeIndiaStock('LT.BO', 'Larsen & Toubro Ltd (BSE)', 'BSE', 'Energy & Infra', 3841.50, 1.13, '165K', '₹5.28L Cr'),
   makeIndiaStock('BAJFINANCE.BO', 'Bajaj Finance Ltd (BSE)', 'BSE', 'Banking & Finance', 6942.00, 1.85, '118K', '₹4.30L Cr'),
+  makeIndiaStock('AXISBANK.BO', 'Axis Bank Ltd (BSE)', 'BSE', 'Banking & Finance', 1154.20, 0.92, '420K', '₹3.57L Cr'),
+  makeIndiaStock('KOTAKBANK.BO', 'Kotak Mahindra Bank (BSE)', 'BSE', 'Banking & Finance', 1788.00, 0.44, '290K', '₹3.55L Cr'),
+  makeIndiaStock('BHARTIARTL.BO', 'Bharti Airtel Ltd (BSE)', 'BSE', 'Telecom & Media', 1648.50, 1.34, '310K', '₹9.41L Cr'),
+  makeIndiaStock('M&M.BO', 'Mahindra & Mahindra (BSE)', 'BSE', 'Auto & EV', 3064.10, 1.70, '245K', '₹3.81L Cr'),
+  makeIndiaStock('TATAMOTORS.BO', 'Tata Motors Ltd (BSE)', 'BSE', 'Auto & EV', 792.10, -1.21, '1.42M', '₹2.92L Cr'),
+  makeIndiaStock('HCLTECH.BO', 'HCL Technologies Ltd (BSE)', 'BSE', 'IT & Tech', 1924.20, 1.16, '180K', '₹5.22L Cr'),
+  makeIndiaStock('NTPC.BO', 'NTPC Ltd (BSE)', 'BSE', 'Energy & Infra', 362.20, 0.87, '920K', '₹3.51L Cr'),
+  makeIndiaStock('TITAN.BO', 'Titan Company Ltd (BSE)', 'BSE', 'FMCG & Consumer', 3481.20, 0.90, '115K', '₹3.09L Cr'),
+  makeIndiaStock('ULTRACEMCO.BO', 'UltraTech Cement Ltd (BSE)', 'BSE', 'Metals & Materials', 11418.00, 0.88, '48K', '₹3.30L Cr'),
+  makeIndiaStock('ZOMATO.BO', 'Zomato Ltd (BSE)', 'BSE', 'Consumer Tech', 284.15, 2.31, '2.40M', '₹2.51L Cr'),
 ];
 
 function makeUsStock(
@@ -400,26 +447,28 @@ export function generateDeterministicSeries(
   timeframe: ChartTimeframe
 ): ChartPoint[] {
   const countMap: Record<ChartTimeframe, number> = {
-    '1m': 45,
-    '5m': 45,
-    '15m': 40,
-    '1h': 36,
-    '1D': 28,
-    '1W': 28,
-    '1M': 30,
-    '3M': 36,
-    '1Y': 40,
+    '1m': 60,
+    '5m': 60,
+    '15m': 60,
+    '1h': 60,
+    '4h': 60,
+    '1D': 60,
+    '1W': 52,
+    '1M': 48,
+    '3M': 60,
+    '1Y': 52,
   };
   const stepMsMap: Record<ChartTimeframe, number> = {
     '1m': 60 * 1000,
     '5m': 5 * 60 * 1000,
     '15m': 15 * 60 * 1000,
     '1h': 60 * 60 * 1000,
-    '1D': 25 * 60 * 1000,
-    '1W': 6 * 60 * 60 * 1000,
-    '1M': 24 * 60 * 60 * 1000,
-    '3M': 2.5 * 24 * 60 * 60 * 1000,
-    '1Y': 9 * 24 * 60 * 60 * 1000,
+    '4h': 4 * 60 * 60 * 1000,
+    '1D': 24 * 60 * 60 * 1000,
+    '1W': 7 * 24 * 60 * 60 * 1000,
+    '1M': 30 * 24 * 60 * 60 * 1000,
+    '3M': 24 * 60 * 60 * 1000,
+    '1Y': 7 * 24 * 60 * 60 * 1000,
   };
 
   const count = countMap[timeframe];
@@ -431,15 +480,17 @@ export function generateDeterministicSeries(
     seed = (seed * 31 + symbol.charCodeAt(i)) % 100000;
   }
   const volatility =
-    timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '1h' || timeframe === '1D'
+    timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '1h' || timeframe === '4h'
       ? 0.008
-      : timeframe === '1W'
-        ? 0.018
-        : timeframe === '1M'
-          ? 0.035
-          : timeframe === '3M'
-            ? 0.065
-            : 0.11;
+      : timeframe === '1D'
+        ? 0.015
+        : timeframe === '1W'
+          ? 0.025
+          : timeframe === '1M'
+            ? 0.045
+            : timeframe === '3M'
+              ? 0.065
+              : 0.11;
   const startFactor = 1 - (changePercent / 100) * (timeframe === '1D' ? 1 : 1.8);
   const startPrice = currentPrice * Math.max(0.45, Math.min(1.55, startFactor));
 
@@ -456,7 +507,7 @@ export function generateDeterministicSeries(
     rawCloses.push(Math.max(val, currentPrice * 0.15));
   }
 
-  const isIntraday = timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '1h' || timeframe === '1D';
+  const isIntraday = timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '1h' || timeframe === '4h';
   const points: ChartPoint[] = [];
   for (let i = 0; i < count; i++) {
     const ts = now - (count - 1 - i) * stepMs;

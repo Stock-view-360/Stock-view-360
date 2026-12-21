@@ -561,7 +561,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                     currency="INR"
                     asset={simAsset}
                     valueFormat="index"
-                    timeframes={['1m', '5m', '15m', '1h', '1D', '1W', '1M', '3M', '1Y']}
+                    timeframes={['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
                     height={230}
                     compact
                     assetName={rawIdx.name}
@@ -812,7 +812,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
             symbol="BTC"
             currency={cryptoCurrency}
             asset={btcAsset}
-            timeframes={['1m', '5m', '15m', '1h', '1D', '1W', '1M', '3M', '1Y']}
+            timeframes={['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
             height={360}
             assetName="Bitcoin"
             livePrice={
@@ -974,7 +974,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                   symbol={featuredMarketAsset.symbol}
                   currency={chartCurr}
                   asset={featuredMarketAsset}
-                  timeframes={['1m', '5m', '15m', '1h', '1D', '1W', '1M', '3M', '1Y']}
+                  timeframes={['1m', '5m', '15m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
                   height={350}
                   assetName={featuredMarketAsset.name}
                   livePrice={liveChartNum > 0 ? liveChartNum : undefined}
@@ -1163,9 +1163,61 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
               ))}
             </div>
           ) : assets.length === 0 ? (
-            <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center space-y-2">
-              <p className="text-sm font-semibold text-slate-800">{t('noMatchingInstruments')}</p>
-              <p className="text-xs text-slate-500">{t('noMatchingSub')}</p>
+            <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center space-y-4">
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-slate-800">{t('noMatchingInstruments')}</p>
+                <p className="text-xs text-slate-500">{t('noMatchingSub')}</p>
+              </div>
+              {marketId === 'india' &&
+                /^[A-Za-z0-9&.-]{1,20}$/.test(searchInput.trim()) && (() => {
+                  const rawSym = searchInput.trim().toUpperCase().replace(/\.(NS|BO)$/i, '');
+                  const openCustomIndian = (exchange: 'NSE' | 'BSE') => {
+                    const sym = exchange === 'BSE' ? `${rawSym}.BO` : rawSym;
+                    const customAsset: MarketAsset = {
+                      assetId: `india:${sym}`,
+                      symbol: sym,
+                      name: `${rawSym} (${exchange})`,
+                      market: 'india',
+                      exchange,
+                      sectorOrCategory: 'Listed Equity',
+                      nativeCurrency: 'INR',
+                      priceNative: 0,
+                      priceInr: 0,
+                      changeValue: 0,
+                      changePercent: 0,
+                      dayHigh: 0,
+                      dayLow: 0,
+                      prevClose: 0,
+                      volumeLabel: '—',
+                      marketCapLabel: '—',
+                      lotOrUnitLabel: '1 share',
+                      quotePending: true,
+                      dataSource: 'live',
+                      quoteStatus: 'delayed',
+                    };
+                    onSelectAsset(customAsset);
+                  };
+                  return (
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => openCustomIndian('NSE')}
+                        className="min-h-[40px] px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <CandlestickChart className="w-4 h-4" />
+                        Open Live Chart: {rawSym} (NSE)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openCustomIndian('BSE')}
+                        className="min-h-[40px] px-4 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                      >
+                        <CandlestickChart className="w-4 h-4" />
+                        Open Live Chart: {rawSym}.BO (BSE)
+                      </button>
+                    </div>
+                  );
+                })()}
             </div>
           ) : (
             <div className="rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 overflow-hidden">
