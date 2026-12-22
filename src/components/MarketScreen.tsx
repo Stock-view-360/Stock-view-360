@@ -46,18 +46,29 @@ import {
   MarketHistoryPanel,
   MarketPositionsPanel,
   MarketWatchlistPanel,
-  MarketWorkspaceHeader,
-  type MarketSectionTab,
 } from './MarketWorkspaceTabs.tsx';
+import {
+  MarketAppBottomBar,
+  MarketAppDesktopTabs,
+  MarketAppTopBar,
+  type StandaloneMarketTab,
+} from './MarketAppChrome.tsx';
+import {
+  BitcoinVaultHero,
+  CryptoExchangePulseBoard,
+  ForexMt5QuoteBoard,
+  IndiaKitePulseStrip,
+  UsWallStPulseStrip,
+} from './MarketUniqueDashboards.tsx';
 import { MarketSettingsPanel } from './MarketSettingsPanel.tsx';
 import { MARKET_CONFIGS } from '../markets/index.ts';
 import {
-  formatMarketLiveClock,
   loadMarketPrefs,
   MARKET_APP_THEMES,
   type MarketAppPrefs,
 } from '../markets/themes.ts';
 import { evaluateProTriggers } from '../lib/proTradingExtras.ts';
+import { getLiveMarketSession } from '../utils/marketHours.ts';
 
 interface MarketScreenProps {
   marketId: MarketId;
@@ -88,24 +99,28 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
     toggleWatchlist,
     allAssetsMap,
     account,
+    watchlist,
+    positions,
+    closedPositions,
+    trades,
     registerAssets,
   } = useTrading();
   const { t } = useLanguage();
   const appTheme = MARKET_APP_THEMES[marketId];
-  const [sectionTab, setSectionTab] = useState<MarketSectionTab>('overview');
+  const [sectionTab, setSectionTab] = useState<StandaloneMarketTab>('overview');
   const [appPrefs, setAppPrefs] = useState<MarketAppPrefs>(() => loadMarketPrefs(marketId));
-  const [appClockNow, setAppClockNow] = useState<number>(() => Date.now());
-  const [showAppSwitcher, setShowAppSwitcher] = useState(false);
   const [usIndices, setUsIndices] = useState<MarketIndex[]>(DEMO_US_INDICES);
+  const [clockNow, setClockNow] = useState<number>(() => Date.now());
 
   useEffect(() => {
-    const id = window.setInterval(() => setAppClockNow(Date.now()), 1000);
+    const id = window.setInterval(() => setClockNow(Date.now()), 1000);
     return () => window.clearInterval(id);
   }, []);
 
+  const liveSession = useMemo(() => getLiveMarketSession(marketId, clockNow), [marketId, clockNow]);
+
   useEffect(() => {
     setAppPrefs(loadMarketPrefs(marketId));
-    setShowAppSwitcher(false);
   }, [marketId]);
 
   const [triggerNotices, setTriggerNotices] = useState<string[]>([]);
@@ -223,7 +238,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
   // Adaptive low-latency polling when market is open (complements live WebSocket stream)
   useEffect(() => {
     const pollMs = activeFeed?.pollIntervalMs || 20_000;
-    const isOpen = activeFeed?.marketStatus?.isOpen ?? true;
+    const isOpen = liveSession.isOpen || liveSession.isExtended;
     if (!isOpen) return;
 
     const timer = setInterval(() => {
@@ -235,7 +250,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
     }, Math.max(12_000, pollMs));
 
     return () => clearInterval(timer);
-  }, [marketId, activeFeed?.pollIntervalMs, activeFeed?.marketStatus?.isOpen, fetchPagedMarket, refreshMarket]);
+  }, [marketId, activeFeed?.pollIntervalMs, liveSession.isOpen, liveSession.isExtended, fetchPagedMarket, refreshMarket]);
 
   const isLoading = marketId === 'bitcoin' ? loadingMarkets[marketId] : queryLoading && !pagedFeed;
   const activeError = queryError || marketErrors[marketId];
@@ -390,13 +405,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
     ? translateQuoteStatus(t, activeFeed.quoteStatus, activeFeed.dataSource)
     : null;
 
-  const translatedSessionStatus = useMemo(() => {
-    const ms = activeFeed?.marketStatus;
-    if (!ms || typeof ms.statusLabel !== 'string') return '';
-    if (ms.statusLabel.includes('24/7')) return t('market247');
-    if (ms.statusLabel.includes('24/5')) return t('market245');
-    return ms.isOpen ? t('marketOpen') : t('marketClosed');
-  }, [activeFeed?.marketStatus, t]);
+  const translatedSessionStatus = liveSession.shortLabel;
 
   const AppIcon =
     marketId === 'india'
@@ -409,145 +418,136 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
             ? Coins
             : Repeat;
 
+  const marketWatchCount = useMemo(
+    () => watchlist.filter((w) => w.market === marketId).length,
+    [watchlist, marketId]
+  );
+  const marketOpenPosCount = useMemo(
+    () => positions.filter((p) => p.market === marketId).length,
+    [positions, marketId]
+  );
+  const marketHistoryCount = useMemo(
+    () =>
+      trades.filter((tr) => tr.market === marketId).length +
+      closedPositions.filter((c) => c.market === marketId).length,
+    [trades, closedPositions, marketId]
+  );
+
+  const activeChartAsset = marketId === 'bitcoin' ? btcAsset : featuredMarketAsset;
+  const activeChartCurrency: 'INR' | 'USD' | 'FX' =
+    marketId === 'india'
+      ? 'INR'
+      : marketId === 'forex'
+        ? 'FX'
+        : marketId === 'bitcoin' || marketId === 'crypto'
+          ? cryptoCurrency
+          : 'USD';
+
   return (
-    <div className="space-y-5">
-      {triggerNotices.length > 0 && (
-        <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-1.5 shadow-xs">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-900">
-              <Bell className="w-3.5 h-3.5 text-amber-600" />
-              Trigger Alert ({triggerNotices.length})
-            </span>
-            <button
-              type="button"
-              onClick={() => setTriggerNotices([])}
-              aria-label="Dismiss alerts"
-              className="p-1 rounded-lg text-amber-700 hover:bg-amber-100"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          {triggerNotices.map((msg, idx) => (
-            <div key={`${msg}-${idx}`} className="text-[11px] font-semibold text-amber-900">
-              {msg}
+    <div className={`min-h-screen flex flex-col ${appTheme.canvasBg}`}>
+      {/* Standalone Per-Market App Top Bar (completely replaces global Stock View 360 bar) */}
+      <MarketAppTopBar
+        marketId={marketId}
+        sessionStatusLabel={translatedSessionStatus}
+        isOpen={liveSession.isOpen}
+        loading={isLoading || queryLoading}
+        onBack={onBack}
+        onRefresh={handleRefresh}
+        onSwitchMarket={onSwitchMarket}
+        onOpenPositions={() => setSectionTab('positions')}
+      />
+
+      <div className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 py-3 sm:py-4 pb-24 md:pb-8 space-y-4">
+        {triggerNotices.length > 0 && (
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 space-y-1.5 shadow-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-900">
+                <Bell className="w-3.5 h-3.5 text-amber-600" />
+                Trigger Alert ({triggerNotices.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setTriggerNotices([])}
+                aria-label="Dismiss alerts"
+                className="p-1 rounded-lg text-amber-700 hover:bg-amber-100"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
-          ))}
-        </div>
-      )}
-
-      {/* Unique Branded Standalone Mini-App Hero Header */}
-      <div className={`rounded-2xl p-4 sm:p-5 text-white shadow-sm relative ${appTheme.heroBg}`}>
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={onBack}
-              aria-label={t('backToHome')}
-              className="min-h-[42px] px-3 rounded-xl bg-white/15 hover:bg-white/25 backdrop-blur-sm border border-white/20 inline-flex items-center justify-center gap-1.5 text-xs font-bold text-white transition-colors shrink-0"
-            >
-              <ArrowLeft className="w-4 h-4 rtl:rotate-180" />
-              <span className="hidden sm:inline">Apps</span>
-            </button>
-
-            <div className="w-11 h-11 rounded-2xl bg-white/15 border border-white/25 flex items-center justify-center shrink-0">
-              <AppIcon className="w-5 h-5 text-white" />
-            </div>
-
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold text-white/80">
-                <span>{appTheme.shortBrand}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums" dir="ltr">
-                  {formatMarketLiveClock(appClockNow, appTheme.timeZoneIana, appTheme.timezone)}
-                </span>
-                {activeFeed?.marketStatus && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-white font-bold">{translatedSessionStatus}</span>
-                  </>
-                )}
+            {triggerNotices.map((msg, idx) => (
+              <div key={`${msg}-${idx}`} className="text-[11px] font-semibold text-amber-900">
+                {msg}
               </div>
-              <h1 className="text-lg sm:text-2xl font-extrabold tracking-tight text-white leading-snug">
-                {appTheme.appTitle}
-              </h1>
-              <p className="text-xs text-white/80 truncate">{appTheme.tagline}</p>
-            </div>
+            ))}
           </div>
+        )}
 
-          <div className="flex items-center gap-2 shrink-0 relative">
-            {onSwitchMarket && (
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setShowAppSwitcher((v) => !v)}
-                  className="min-h-[40px] px-3 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-xs font-bold text-white inline-flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <span>Switch App</span>
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </button>
-                {showAppSwitcher && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-40"
-                      onClick={() => setShowAppSwitcher(false)}
-                      aria-hidden="true"
-                    />
-                    <div className="absolute end-0 top-full mt-1.5 z-50 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-2xl space-y-0.5">
-                      {(['india', 'us', 'bitcoin', 'crypto', 'forex'] as MarketId[]).map((mId) => {
-                        const mTheme = MARKET_APP_THEMES[mId];
-                        const isCur = mId === marketId;
-                        return (
-                          <button
-                            key={mId}
-                            type="button"
-                            onClick={() => {
-                              setShowAppSwitcher(false);
-                              if (!isCur) onSwitchMarket(mId);
-                            }}
-                            className={`w-full text-start px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-between transition-colors ${
-                              isCur ? mTheme.activeTab : 'text-slate-700 hover:bg-slate-100'
-                            }`}
-                          >
-                            <span>{mTheme.appTitle}</span>
-                            {isCur && <span className="text-[10px]">Active</span>}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </>
-                )}
+        {/* Desktop Standalone App Tabs */}
+        <MarketAppDesktopTabs
+          marketId={marketId}
+          activeTab={sectionTab}
+          watchlistCount={marketWatchCount}
+          openPositionsCount={marketOpenPosCount}
+          historyCount={marketHistoryCount}
+          onChangeTab={setSectionTab}
+        />
+
+        {/* DEDICATED FULL-FOCUS CHART TAB inside this standalone market app */}
+        {sectionTab === 'chart' && activeChartAsset && (
+          <section className="space-y-2.5">
+            {quickChartSymbols.length > 0 && (
+              <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5" dir="ltr">
+                {quickChartSymbols.map((sym) => {
+                  const active = activeChartAsset.symbol.toUpperCase() === sym.toUpperCase();
+                  return (
+                    <button
+                      key={sym}
+                      type="button"
+                      onClick={() => setSelectedChartSymbol(sym)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold whitespace-nowrap shrink-0 transition-colors ${
+                        active ? appTheme.activeTab : `${appTheme.surfaceBg} border ${appTheme.borderClass} ${appTheme.textMuted}`
+                      }`}
+                    >
+                      {sym}
+                    </button>
+                  );
+                })}
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={handleRefresh}
-              disabled={isLoading || queryLoading}
-              aria-label={t('refreshQuotes')}
-              className="min-h-[40px] px-3 rounded-xl bg-white text-slate-900 hover:bg-white/90 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isLoading || queryLoading ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">{t('refreshQuotes')}</span>
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* Independent Per-Market KPI Mini-Dashboard & 5-Tab App Nav */}
-      <MarketWorkspaceHeader
-        marketId={marketId}
-        activeTab={sectionTab}
-        onChangeTab={setSectionTab}
-        assetCountLabel={
-          marketId === 'bitcoin'
-            ? '1 (BTC)'
-            : marketId === 'india'
-              ? `${totalAssetsCount + (baseFeed?.indices?.length || 0)}`
-              : marketId === 'us'
-                ? `${totalAssetsCount + usIndices.length}`
-                : `${totalAssetsCount}`
-        }
-      />
+            <InteractiveChart
+              key={`tab-chart-${marketId}-${activeChartAsset.symbol}-${activeChartCurrency}`}
+              marketId={marketId}
+              symbol={activeChartAsset.symbol}
+              currency={activeChartCurrency}
+              asset={activeChartAsset}
+              valueFormat={activeChartAsset.isSimulatedIndex ? 'index' : 'currency'}
+              timeframes={['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+              height={typeof window !== 'undefined' ? Math.max(460, Math.min(680, window.innerHeight - 210)) : 520}
+              assetName={activeChartAsset.name}
+              initialTimeframe={appPrefs.defaultTimeframe}
+              initialShowMA={appPrefs.showMA}
+              initialShowVolume={appPrefs.showVolume}
+              initialShowRSI={appPrefs.showRSI}
+              initialShowMACD={appPrefs.showMACD}
+              livePrice={
+                activeChartAsset.priceNative > 0
+                  ? activeChartCurrency === 'INR'
+                    ? activeChartAsset.priceInr
+                    : activeChartAsset.priceUsd || activeChartAsset.priceNative
+                  : undefined
+              }
+              liveChangePercent={activeChartAsset.changePercent}
+              liveUpdatedAt={activeChartAsset.lastUpdated}
+              onBuy={(prefill) =>
+                setTradeModalState({ asset: activeChartAsset, side: 'BUY', prefill })
+              }
+              onSell={(prefill) =>
+                setTradeModalState({ asset: activeChartAsset, side: 'SELL', prefill })
+              }
+            />
+          </section>
+        )}
 
       {sectionTab === 'watchlist' && (
         <MarketWatchlistPanel
@@ -634,7 +634,15 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
               </span>
             )}
             <span>
-              {t('session')}: <span dir="ltr">{activeFeed.marketStatus?.sessionHours || '—'}</span>
+              {t('session')}:{' '}
+              <span dir="ltr" className="font-bold">
+                {liveSession.tzCode === 'IST'
+                  ? liveSession.sessionHoursNative
+                  : `${liveSession.sessionHoursNative} (${liveSession.sessionHoursIst})`}
+              </span>
+            </span>
+            <span className="font-sans font-bold text-blue-700">
+              {liveSession.shortLabel} · {liveSession.countdownText}
             </span>
             <span>
               {t('updated')}:{' '}
@@ -644,6 +652,59 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
             </span>
           </div>
         </div>
+      )}
+
+      {/* 5 GENUINELY DIFFERENT FLAGSHIP MARKET MODULES */}
+      {marketId === 'india' && baseFeed?.indices && baseFeed.indices.length > 0 && (
+        <IndiaKitePulseStrip
+          indices={baseFeed.indices}
+          onTrade={(simAsset, side) => setTradeModalState({ asset: simAsset, side })}
+          onOpenChart={onSelectAsset}
+        />
+      )}
+
+      {marketId === 'us' && usIndices.length > 0 && (
+        <UsWallStPulseStrip
+          indices={usIndices}
+          usdInrRate={activeFeed?.usdInrRate || 84.85}
+          sessionLabel={translatedSessionStatus}
+          isOpen={liveSession.isOpen}
+          onTrade={(simAsset, side) => setTradeModalState({ asset: simAsset, side })}
+          onOpenChart={onSelectAsset}
+        />
+      )}
+
+      {marketId === 'bitcoin' && btcAsset && (
+        <BitcoinVaultHero
+          btc={btcAsset}
+          usdInrRate={baseFeed?.usdInrRate || 84.85}
+          wsConnected={wsConnected}
+          onTrade={(side) => setTradeModalState({ asset: btcAsset, side })}
+          onOpenFullChart={() => setSectionTab('chart')}
+        />
+      )}
+
+      {marketId === 'crypto' && assets.length > 0 && (
+        <CryptoExchangePulseBoard
+          assets={assets}
+          currency={cryptoCurrency}
+          onSelectChart={(coin) => {
+            setSelectedChartSymbol(coin.symbol);
+            setSectionTab('chart');
+          }}
+          onTrade={(coin, side) => setTradeModalState({ asset: coin, side })}
+        />
+      )}
+
+      {marketId === 'forex' && assets.length > 0 && (
+        <ForexMt5QuoteBoard
+          pairs={assets}
+          onTrade={(pair, side) => setTradeModalState({ asset: pair, side })}
+          onOpenChart={(pair) => {
+            setSelectedChartSymbol(pair.symbol);
+            setSectionTab('chart');
+          }}
+        />
       )}
 
       {/* INDIAN MARKET INDICES: NIFTY 50, SENSEX, NIFTY 100, NIFTY 500 with Demo BUY/SELL */}
@@ -793,7 +854,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                     currency="INR"
                     asset={simAsset}
                     valueFormat="index"
-                    timeframes={['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+                    timeframes={['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
                     height={230}
                     compact
                     assetName={rawIdx.name}
@@ -907,7 +968,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                     currency="USD"
                     asset={simAsset}
                     valueFormat="index"
-                    timeframes={['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+                    timeframes={['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
                     height={190}
                     compact
                     assetName={rawIdx.name}
@@ -950,122 +1011,43 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
       )}
 
       {marketId === 'bitcoin' && btcAsset && (
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
-              {(['ALL', 'INR', 'USD'] as const).map((pairMode) => (
+              {(['USD', 'INR'] as const).map((curr) => (
                 <button
-                  key={pairMode}
+                  key={curr}
                   type="button"
                   onClick={() => {
-                    setBtcPairFilter(pairMode);
-                    if (pairMode === 'INR' || pairMode === 'USD') {
-                      setCryptoCurrency(pairMode);
-                    }
+                    setCryptoCurrency(curr);
+                    setBtcPairFilter(curr);
                   }}
-                  className={`px-3.5 py-2 rounded-lg text-xs font-bold transition-colors ${
-                    btcPairFilter === pairMode ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600'
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-colors ${
+                    cryptoCurrency === curr ? appTheme.activeTab : 'text-slate-600'
                   }`}
                 >
-                  {pairMode === 'ALL' ? t('bothBtcPairs') : `BTC/${pairMode}`}
+                  Chart: BTC/{curr}
                 </button>
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setTradeModalState({ asset: btcAsset, side: 'BUY' })}
-                className="min-h-[44px] px-5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold transition-colors"
+                onClick={() => void toggleWatchlist(btcAsset)}
+                className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 inline-flex items-center gap-1.5"
               >
-                {t('demoBuyBtc')}
-              </button>
-              <button
-                type="button"
-                onClick={() => setTradeModalState({ asset: btcAsset, side: 'SELL' })}
-                className="min-h-[44px] px-5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-sm font-bold transition-colors"
-              >
-                {t('demoSellBtc')}
+                <Star className={`w-3.5 h-3.5 ${isInWatchlist(btcAsset.assetId) ? 'fill-amber-500 text-amber-500' : ''}`} />
+                {isInWatchlist(btcAsset.assetId) ? t('saved') : t('watchlistLabel')}
               </button>
               <button
                 type="button"
                 onClick={() => onSelectAsset(btcAsset)}
-                className="min-h-[44px] px-4 rounded-xl border border-slate-200 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50"
+                className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50"
               >
                 {t('fullDetails')}
               </button>
             </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {(btcPairFilter === 'ALL' || btcPairFilter === 'INR') && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2 text-xs">
-                    <span className="font-semibold text-slate-500" dir="ltr">
-                      {t('marketBitcoinShort')} · BTC/INR
-                    </span>
-                    <span
-                      className={`font-bold ${
-                        translateQuoteStatus(t, btcAsset.quoteStatus, btcAsset.dataSource).toneClass
-                      }`}
-                    >
-                      {translateQuoteStatus(t, btcAsset.quoteStatus, btcAsset.dataSource).label}
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void toggleWatchlist(btcAsset)}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-amber-600"
-                  >
-                    <Star className={`w-4 h-4 ${isInWatchlist(btcAsset.assetId) ? 'fill-amber-500 text-amber-500' : ''}`} />
-                    {isInWatchlist(btcAsset.assetId) ? t('saved') : t('watchlistLabel')}
-                  </button>
-                </div>
-                <div className="text-3xl font-extrabold font-mono tabular-nums text-slate-900" dir="ltr">
-                  {formatInr(btcAsset.priceInr)}
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                  <span
-                    className={`inline-flex items-center gap-1 font-bold font-mono tabular-nums ${
-                      btcAsset.changePercent >= 0 ? 'text-emerald-600' : 'text-red-600'
-                    }`}
-                    dir="ltr"
-                  >
-                    {btcAsset.changePercent >= 0 ? (
-                      <ArrowUpRight className="w-4 h-4" />
-                    ) : (
-                      <ArrowDownRight className="w-4 h-4" />
-                    )}
-                    {formatSignedPercent(btcAsset.changePercent)} (24h)
-                  </span>
-                  {btcAsset.lastUpdated && (
-                    <span className="text-slate-500 font-mono tabular-nums">
-                      {t('updated')} <span dir="ltr">{formatQuoteTimestamp(btcAsset.lastUpdated)}</span>
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {(btcPairFilter === 'ALL' || btcPairFilter === 'USD') && (
-              <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-semibold text-slate-500" dir="ltr">
-                    {t('marketBitcoinShort')} · BTC/USD
-                  </span>
-                  <span className="text-xs text-slate-500 font-mono tabular-nums" dir="ltr">
-                    1 USD = ₹{(baseFeed?.usdInrRate || 84.85).toFixed(2)}
-                  </span>
-                </div>
-                <div className="text-3xl font-extrabold font-mono tabular-nums text-slate-900" dir="ltr">
-                  {formatUsd(btcAsset.priceUsd || btcAsset.priceNative)}
-                </div>
-                <div className="text-xs text-slate-500 font-mono tabular-nums" dir="ltr">
-                  {t('high')}: {formatUsd(btcAsset.dayHigh)} · {t('low')}: {formatUsd(btcAsset.dayLow)}
-                </div>
-              </div>
-            )}
           </div>
 
           <InteractiveChart
@@ -1074,7 +1056,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
             symbol="BTC"
             currency={cryptoCurrency}
             asset={btcAsset}
-            timeframes={['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+            timeframes={['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
             height={360}
             assetName="Bitcoin"
             initialTimeframe={appPrefs.defaultTimeframe}
@@ -1255,7 +1237,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                   symbol={featuredMarketAsset.symbol}
                   currency={chartCurr}
                   asset={featuredMarketAsset}
-                  timeframes={['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+                  timeframes={['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
                   height={350}
                   assetName={featuredMarketAsset.name}
                   initialTimeframe={appPrefs.defaultTimeframe}
@@ -1615,7 +1597,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                         type="button"
                         disabled={!hasLiveQuote}
                         onClick={() => setTradeModalState({ asset, side: 'BUY' })}
-                        className="min-h-[42px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-40"
+                        className={`min-h-[42px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-40 ${appTheme.buyBtn}`}
                       >
                         {t('demoBuy')}
                       </button>
@@ -1624,7 +1606,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                         type="button"
                         disabled={!hasLiveQuote}
                         onClick={() => setTradeModalState({ asset, side: 'SELL' })}
-                        className="min-h-[42px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-40"
+                        className={`min-h-[42px] px-3.5 rounded-xl text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-40 ${appTheme.sellBtn}`}
                       >
                         {t('demoSell')}
                       </button>
@@ -1703,6 +1685,15 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
           onClose={() => setTradeModalState(null)}
         />
       )}
+      </div>
+
+      {/* Standalone Per-Market Mobile Bottom Navigation Bar */}
+      <MarketAppBottomBar
+        marketId={marketId}
+        activeTab={sectionTab}
+        openPositionsCount={marketOpenPosCount}
+        onChangeTab={setSectionTab}
+      />
     </div>
   );
 };

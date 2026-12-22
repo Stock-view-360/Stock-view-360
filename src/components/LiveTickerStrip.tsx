@@ -7,6 +7,7 @@ import {
   formatSignedPercent,
   indexToSimulatedAsset,
 } from '../utils/formatters.ts';
+import { getLiveMarketSession } from '../utils/marketHours.ts';
 
 interface LiveTickerStripProps {
   onSelectAsset: (asset: MarketAsset) => void;
@@ -22,38 +23,14 @@ interface TickerItem {
 
 export const LiveTickerStrip: React.FC<LiveTickerStripProps> = ({ onSelectAsset }) => {
   const { feeds, allAssetsMap } = useTrading();
-  const [clockText, setClockText] = useState<string>(() => {
-    try {
-      return `${new Date().toLocaleTimeString('en-GB', {
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-        hour12: false,
-        timeZone: 'Asia/Kolkata',
-      })} IST`;
-    } catch {
-      return new Date().toISOString().slice(11, 19);
-    }
-  });
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
-    const id = setInterval(() => {
-      try {
-        setClockText(
-          `${new Date().toLocaleTimeString('en-GB', {
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-            hour12: false,
-            timeZone: 'Asia/Kolkata',
-          })} IST`
-        );
-      } catch {
-        setClockText(new Date().toISOString().slice(11, 19));
-      }
-    }, 1000);
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
   }, []);
+
+  const indiaSession = useMemo(() => getLiveMarketSession('india', nowMs), [nowMs]);
 
   const items = useMemo<TickerItem[]>(() => {
     const out: TickerItem[] = [];
@@ -151,10 +128,32 @@ export const LiveTickerStrip: React.FC<LiveTickerStripProps> = ({ onSelectAsset 
       className="sv360-ticker-wrap w-full overflow-hidden border-b border-[#262d3d] bg-[#0b0e11] text-slate-100 select-none flex items-center"
       dir="ltr"
     >
-      <div className="shrink-0 z-10 px-2.5 py-1.5 bg-[#131722] border-r border-[#262d3d] inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums font-bold text-[#089981]">
-        <span className="w-1.5 h-1.5 rounded-full bg-[#089981] animate-pulse" />
-        <Clock className="w-3 h-3" />
-        <span>{clockText}</span>
+      <div
+        className="shrink-0 z-10 px-2.5 py-1.5 bg-[#131722] border-r border-[#262d3d] inline-flex items-center gap-1.5 text-[10.5px] font-mono tabular-nums font-bold"
+        title={`${indiaSession.statusText} · ${indiaSession.countdownText}`}
+      >
+        <span
+          className={`w-1.5 h-1.5 rounded-full ${
+            indiaSession.tone === 'emerald'
+              ? 'bg-[#089981] animate-pulse'
+              : indiaSession.tone === 'amber'
+                ? 'bg-amber-400 animate-pulse'
+                : 'bg-slate-500'
+          }`}
+        />
+        <Clock className="w-3 h-3 text-slate-400 hidden sm:block" />
+        <span className="text-slate-100">{indiaSession.liveClockText}</span>
+        <span
+          className={`hidden sm:inline px-1 py-0.5 rounded text-[9.5px] font-sans font-extrabold ${
+            indiaSession.tone === 'emerald'
+              ? 'bg-emerald-500/15 text-[#089981]'
+              : indiaSession.tone === 'amber'
+                ? 'bg-amber-500/15 text-amber-400'
+                : 'bg-slate-700/60 text-slate-300'
+          }`}
+        >
+          NSE {indiaSession.shortLabel}
+        </span>
       </div>
       <div className="overflow-hidden flex-1">
         <div className="sv360-ticker-track">

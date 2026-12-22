@@ -27,6 +27,9 @@
 .pb-safe {
   padding-bottom: env(safe-area-inset-bottom, 0px);
 }
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
 
 /* Custom thin scrollbars for horizontal tabs and tables */
 .no-scrollbar::-webkit-scrollbar {
@@ -58,128 +61,362 @@
   animation-play-state: paused;
 }
 
-/* Pro Trading Dark Terminal Mode (Delta Exchange / TradingView style) */
-html.pro-dark,
-html.pro-dark body {
+/* Global Dark Mode — NEVER overrides standalone market app themes ([data-market-app]) */
+html.pro-dark:not([data-market-app]),
+html.pro-dark:not([data-market-app]) body {
   background-color: #0b0e11;
   color: #e2e8f0;
 }
 
-html.pro-dark .bg-white,
-html.pro-dark .bg-white\/95 {
+html.pro-dark .sv360-shell .bg-white,
+html.pro-dark .sv360-shell .bg-white\/95 {
   background-color: #131722 !important;
 }
 
-html.pro-dark .bg-slate-50,
-html.pro-dark .bg-slate-50\/60,
-html.pro-dark .bg-slate-50\/70 {
+html.pro-dark .sv360-shell .bg-slate-50,
+html.pro-dark .sv360-shell .bg-slate-50\/60,
+html.pro-dark .sv360-shell .bg-slate-50\/70 {
   background-color: #0f131a !important;
 }
 
-html.pro-dark .bg-slate-100 {
+html.pro-dark .sv360-shell .bg-slate-100 {
   background-color: #1c222e !important;
 }
 
-html.pro-dark .bg-slate-200 {
+html.pro-dark .sv360-shell .bg-slate-200 {
   background-color: #262e3d !important;
 }
 
-html.pro-dark .border-slate-100,
-html.pro-dark .border-slate-200,
-html.pro-dark .border-slate-300 {
+html.pro-dark .sv360-shell .border-slate-100,
+html.pro-dark .sv360-shell .border-slate-200,
+html.pro-dark .sv360-shell .border-slate-300 {
   border-color: #262d3d !important;
 }
 
-html.pro-dark .divide-slate-100 > :not(:first-child) {
+html.pro-dark .sv360-shell .divide-slate-100 > :not(:first-child) {
   border-color: #1f2533 !important;
 }
 
-html.pro-dark .text-slate-900 {
+html.pro-dark .sv360-shell .text-slate-900 {
   color: #f8fafc !important;
 }
 
-html.pro-dark .text-slate-800 {
+html.pro-dark .sv360-shell .text-slate-800 {
   color: #e2e8f0 !important;
 }
 
-html.pro-dark .text-slate-700 {
+html.pro-dark .sv360-shell .text-slate-700 {
   color: #cbd5e1 !important;
 }
 
-html.pro-dark .text-slate-600 {
+html.pro-dark .sv360-shell .text-slate-600 {
   color: #94a3b8 !important;
 }
 
-html.pro-dark .text-slate-500 {
+html.pro-dark .sv360-shell .text-slate-500 {
   color: #7c8b9e !important;
 }
 
-html.pro-dark input,
-html.pro-dark select,
-html.pro-dark textarea {
+html.pro-dark .sv360-shell input,
+html.pro-dark .sv360-shell select,
+html.pro-dark .sv360-shell textarea {
   background-color: #0f131a !important;
   color: #f8fafc !important;
   border-color: #2d3748 !important;
 }
 
-html.pro-dark .hover\:bg-slate-50:hover,
-html.pro-dark .hover\:bg-slate-100:hover,
-html.pro-dark .hover\:bg-white:hover {
+html.pro-dark .sv360-shell .hover\:bg-slate-50:hover,
+html.pro-dark .sv360-shell .hover\:bg-slate-100:hover,
+html.pro-dark .sv360-shell .hover\:bg-white:hover {
   background-color: #1e2433 !important;
 }
 
-html.pro-dark .bg-blue-50,
-html.pro-dark .bg-blue-50\/70,
-html.pro-dark .bg-blue-50\/60,
-html.pro-dark .bg-blue-50\/50 {
-  background-color: rgba(41, 98, 255, 0.14) !important;
+/* =====================================================================
+   5 COMPLETELY INDEPENDENT MARKET APP THEMES
+   Each standalone app defines its own surface, border, text & input tokens
+   ===================================================================== */
+
+/* 1. INDIAN MARKET (Zerodha Kite / Groww Crisp Daylight Light Theme) */
+.sv360-app-india {
+  --app-bg: #f4f6f9;
+  --app-surface: #ffffff;
+  --app-surface-2: #f8fafc;
+  --app-border: #e2e8f0;
+  --app-text: #0f172a;
+  --app-muted: #64748b;
+  background-color: var(--app-bg);
+  color: var(--app-text);
 }
 
-html.pro-dark .border-blue-100,
-html.pro-dark .border-blue-200 {
-  border-color: rgba(59, 130, 246, 0.35) !important;
+/* 2. US MARKET (WallSt Pro — Deep Midnight Navy + Cobalt Blue) */
+.sv360-app-us {
+  --app-bg: #070e1a;
+  --app-surface: #0e182b;
+  --app-surface-2: #14223d;
+  --app-border: #1e3252;
+  --app-text: #f8fafc;
+  --app-muted: #8ba3c7;
+  background-color: var(--app-bg);
+  color: var(--app-text);
 }
 
-html.pro-dark .text-blue-900,
-html.pro-dark .text-blue-700 {
-  color: #60a5fa !important;
+/* 3. BITCOIN (BTC Vault — Sovereign Matte Obsidian + Bitcoin Orange) */
+.sv360-app-bitcoin {
+  --app-bg: #070709;
+  --app-surface: #111114;
+  --app-surface-2: #18181c;
+  --app-border: #2b241d;
+  --app-text: #fafafa;
+  --app-muted: #a1a1aa;
+  background-color: var(--app-bg);
+  color: var(--app-text);
 }
 
-html.pro-dark .bg-emerald-50 {
-  background-color: rgba(8, 153, 129, 0.16) !important;
+/* 4. CRYPTO (CryptoX — Binance / Bybit Carbon Charcoal + Exchange Gold) */
+.sv360-app-crypto {
+  --app-bg: #0b0e11;
+  --app-surface: #161a1e;
+  --app-surface-2: #1e2329;
+  --app-border: #2b3139;
+  --app-text: #eaecef;
+  --app-muted: #848e9c;
+  background-color: var(--app-bg);
+  color: var(--app-text);
 }
 
-html.pro-dark .border-emerald-200 {
-  border-color: rgba(8, 153, 129, 0.38) !important;
+/* 5. FOREX (FX Prime — Institutional Steel Slate + Interbank Cyan) */
+.sv360-app-forex {
+  --app-bg: #0b1320;
+  --app-surface: #121d30;
+  --app-surface-2: #182740;
+  --app-border: #1e3a4c;
+  --app-text: #f1f5f9;
+  --app-muted: #7da2b8;
+  background-color: var(--app-bg);
+  color: var(--app-text);
 }
 
-html.pro-dark .text-emerald-800,
-html.pro-dark .text-emerald-700 {
-  color: #34d399 !important;
+/* Apply scoped surface/text/border harmonization inside dark standalone apps */
+.sv360-app-us .bg-white,
+.sv360-app-bitcoin .bg-white,
+.sv360-app-crypto .bg-white,
+.sv360-app-forex .bg-white {
+  background-color: var(--app-surface);
 }
 
-html.pro-dark .bg-red-50 {
-  background-color: rgba(242, 54, 69, 0.16) !important;
+.sv360-app-us .bg-white\/95,
+.sv360-app-bitcoin .bg-white\/95,
+.sv360-app-crypto .bg-white\/95,
+.sv360-app-forex .bg-white\/95 {
+  background-color: var(--app-surface);
 }
 
-html.pro-dark .border-red-200 {
-  border-color: rgba(242, 54, 69, 0.38) !important;
+.sv360-app-us .bg-slate-50,
+.sv360-app-us .bg-slate-50\/60,
+.sv360-app-us .bg-slate-50\/70,
+.sv360-app-bitcoin .bg-slate-50,
+.sv360-app-bitcoin .bg-slate-50\/60,
+.sv360-app-bitcoin .bg-slate-50\/70,
+.sv360-app-crypto .bg-slate-50,
+.sv360-app-crypto .bg-slate-50\/60,
+.sv360-app-crypto .bg-slate-50\/70,
+.sv360-app-forex .bg-slate-50,
+.sv360-app-forex .bg-slate-50\/60,
+.sv360-app-forex .bg-slate-50\/70 {
+  background-color: var(--app-surface-2);
 }
 
-html.pro-dark .text-red-800,
-html.pro-dark .text-red-700 {
-  color: #f87171 !important;
+.sv360-app-us .bg-slate-100,
+.sv360-app-bitcoin .bg-slate-100,
+.sv360-app-crypto .bg-slate-100,
+.sv360-app-forex .bg-slate-100 {
+  background-color: var(--app-surface-2);
 }
 
-html.pro-dark .bg-amber-50 {
-  background-color: rgba(245, 158, 11, 0.14) !important;
+.sv360-app-us .border-slate-100,
+.sv360-app-us .border-slate-200,
+.sv360-app-us .border-slate-300,
+.sv360-app-bitcoin .border-slate-100,
+.sv360-app-bitcoin .border-slate-200,
+.sv360-app-bitcoin .border-slate-300,
+.sv360-app-crypto .border-slate-100,
+.sv360-app-crypto .border-slate-200,
+.sv360-app-crypto .border-slate-300,
+.sv360-app-forex .border-slate-100,
+.sv360-app-forex .border-slate-200,
+.sv360-app-forex .border-slate-300 {
+  border-color: var(--app-border);
 }
 
-html.pro-dark .border-amber-200 {
-  border-color: rgba(245, 158, 11, 0.35) !important;
+.sv360-app-us .divide-slate-100 > :not(:first-child),
+.sv360-app-bitcoin .divide-slate-100 > :not(:first-child),
+.sv360-app-crypto .divide-slate-100 > :not(:first-child),
+.sv360-app-forex .divide-slate-100 > :not(:first-child) {
+  border-color: var(--app-border);
 }
 
-html.pro-dark .text-amber-900,
-html.pro-dark .text-amber-800 {
-  color: #fcd34d !important;
+.sv360-app-us .text-slate-900,
+.sv360-app-us .text-slate-800,
+.sv360-app-bitcoin .text-slate-900,
+.sv360-app-bitcoin .text-slate-800,
+.sv360-app-crypto .text-slate-900,
+.sv360-app-crypto .text-slate-800,
+.sv360-app-forex .text-slate-900,
+.sv360-app-forex .text-slate-800 {
+  color: var(--app-text);
+}
+
+.sv360-app-us .text-slate-700,
+.sv360-app-us .text-slate-600,
+.sv360-app-us .text-slate-500,
+.sv360-app-bitcoin .text-slate-700,
+.sv360-app-bitcoin .text-slate-600,
+.sv360-app-bitcoin .text-slate-500,
+.sv360-app-crypto .text-slate-700,
+.sv360-app-crypto .text-slate-600,
+.sv360-app-crypto .text-slate-500,
+.sv360-app-forex .text-slate-700,
+.sv360-app-forex .text-slate-600,
+.sv360-app-forex .text-slate-500 {
+  color: var(--app-muted);
+}
+
+.sv360-app-us input,
+.sv360-app-us select,
+.sv360-app-us textarea,
+.sv360-app-bitcoin input,
+.sv360-app-bitcoin select,
+.sv360-app-bitcoin textarea,
+.sv360-app-crypto input,
+.sv360-app-crypto select,
+.sv360-app-crypto textarea,
+.sv360-app-forex input,
+.sv360-app-forex select,
+.sv360-app-forex textarea {
+  background-color: var(--app-bg);
+  color: var(--app-text);
+  border-color: var(--app-border);
+}
+
+.sv360-app-us .hover\:bg-slate-50:hover,
+.sv360-app-us .hover\:bg-slate-100:hover,
+.sv360-app-bitcoin .hover\:bg-slate-50:hover,
+.sv360-app-bitcoin .hover\:bg-slate-100:hover,
+.sv360-app-crypto .hover\:bg-slate-50:hover,
+.sv360-app-crypto .hover\:bg-slate-100:hover,
+.sv360-app-forex .hover\:bg-slate-50:hover,
+.sv360-app-forex .hover\:bg-slate-100:hover {
+  background-color: var(--app-surface-2);
+}
+
+.sv360-app-us .bg-blue-50,
+.sv360-app-bitcoin .bg-blue-50,
+.sv360-app-crypto .bg-blue-50,
+.sv360-app-forex .bg-blue-50,
+.sv360-app-us .bg-blue-50\/70,
+.sv360-app-bitcoin .bg-blue-50\/70,
+.sv360-app-crypto .bg-blue-50\/70,
+.sv360-app-forex .bg-blue-50\/70 {
+  background-color: rgba(59, 130, 246, 0.12);
+}
+
+.sv360-app-us .border-blue-200,
+.sv360-app-bitcoin .border-blue-200,
+.sv360-app-crypto .border-blue-200,
+.sv360-app-forex .border-blue-200 {
+  border-color: rgba(59, 130, 246, 0.3);
+}
+
+.sv360-app-us .text-blue-900,
+.sv360-app-us .text-blue-700,
+.sv360-app-bitcoin .text-blue-900,
+.sv360-app-bitcoin .text-blue-700,
+.sv360-app-crypto .text-blue-900,
+.sv360-app-crypto .text-blue-700,
+.sv360-app-forex .text-blue-900,
+.sv360-app-forex .text-blue-700 {
+  color: #93c5fd;
+}
+
+.sv360-app-us .bg-emerald-50,
+.sv360-app-bitcoin .bg-emerald-50,
+.sv360-app-crypto .bg-emerald-50,
+.sv360-app-forex .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.12);
+}
+
+.sv360-app-us .border-emerald-200,
+.sv360-app-bitcoin .border-emerald-200,
+.sv360-app-crypto .border-emerald-200,
+.sv360-app-forex .border-emerald-200 {
+  border-color: rgba(16, 185, 129, 0.32);
+}
+
+.sv360-app-us .text-emerald-950,
+.sv360-app-us .text-emerald-800,
+.sv360-app-us .text-emerald-700,
+.sv360-app-bitcoin .text-emerald-950,
+.sv360-app-bitcoin .text-emerald-800,
+.sv360-app-bitcoin .text-emerald-700,
+.sv360-app-crypto .text-emerald-950,
+.sv360-app-crypto .text-emerald-800,
+.sv360-app-crypto .text-emerald-700,
+.sv360-app-forex .text-emerald-950,
+.sv360-app-forex .text-emerald-800,
+.sv360-app-forex .text-emerald-700 {
+  color: #34d399;
+}
+
+.sv360-app-us .bg-amber-50,
+.sv360-app-bitcoin .bg-amber-50,
+.sv360-app-crypto .bg-amber-50,
+.sv360-app-forex .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.14);
+}
+
+.sv360-app-us .border-amber-200,
+.sv360-app-bitcoin .border-amber-200,
+.sv360-app-crypto .border-amber-200,
+.sv360-app-forex .border-amber-200 {
+  border-color: rgba(245, 158, 11, 0.32);
+}
+
+.sv360-app-us .text-amber-950,
+.sv360-app-us .text-amber-900,
+.sv360-app-us .text-amber-800,
+.sv360-app-bitcoin .text-amber-950,
+.sv360-app-bitcoin .text-amber-900,
+.sv360-app-bitcoin .text-amber-800,
+.sv360-app-crypto .text-amber-950,
+.sv360-app-crypto .text-amber-900,
+.sv360-app-crypto .text-amber-800,
+.sv360-app-forex .text-amber-950,
+.sv360-app-forex .text-amber-900,
+.sv360-app-forex .text-amber-800 {
+  color: #fcd34d;
+}
+
+.sv360-app-us .bg-red-50,
+.sv360-app-bitcoin .bg-red-50,
+.sv360-app-crypto .bg-red-50,
+.sv360-app-forex .bg-red-50 {
+  background-color: rgba(239, 68, 68, 0.14);
+}
+
+.sv360-app-us .border-red-200,
+.sv360-app-bitcoin .border-red-200,
+.sv360-app-crypto .border-red-200,
+.sv360-app-forex .border-red-200 {
+  border-color: rgba(239, 68, 68, 0.32);
+}
+
+.sv360-app-us .text-red-800,
+.sv360-app-us .text-red-700,
+.sv360-app-bitcoin .text-red-800,
+.sv360-app-bitcoin .text-red-700,
+.sv360-app-crypto .text-red-800,
+.sv360-app-crypto .text-red-700,
+.sv360-app-forex .text-red-800,
+.sv360-app-forex .text-red-700 {
+  color: #fca5a5;
 }

@@ -124,6 +124,23 @@ const AppShell: React.FC = () => {
     screen === 'bitcoin' ||
     screen === 'crypto';
 
+  const activeStandaloneMarket: MarketId | null = selectedAsset
+    ? selectedAsset.market
+    : isMarketScreen
+      ? (screen as MarketId)
+      : null;
+
+  React.useEffect(() => {
+    if (activeStandaloneMarket) {
+      document.documentElement.dataset.marketApp = activeStandaloneMarket;
+    } else {
+      delete document.documentElement.dataset.marketApp;
+    }
+    return () => {
+      delete document.documentElement.dataset.marketApp;
+    };
+  }, [activeStandaloneMarket]);
+
   const mobilePageTitle: Record<AppScreen, string> = {
     home: t('appName'),
     india: t('marketIndiaShort'),
@@ -141,8 +158,16 @@ const AppShell: React.FC = () => {
   const userPhoto = account.photoURL || firebaseUser?.photoURL;
 
   return (
-    <div dir={dir} className="min-h-screen bg-white text-slate-900 flex flex-col">
-      {/* Top Bar */}
+    <div
+      dir={dir}
+      className={
+        activeStandaloneMarket
+          ? `min-h-screen flex flex-col sv360-app-${activeStandaloneMarket}`
+          : 'sv360-shell min-h-screen bg-white text-slate-900 flex flex-col'
+      }
+    >
+      {/* Top Bar — ONLY shown on global launcher screens (hidden inside the 5 standalone market apps) */}
+      {!activeStandaloneMarket && (
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-slate-200">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 h-14 md:h-16 flex items-center justify-between gap-3 md:gap-6">
           {/* Zone 1: Brand Logo & Title */}
@@ -330,14 +355,19 @@ const AppShell: React.FC = () => {
           </div>
         </div>
       </header>
+      )}
 
-      {/* Live Scrolling Market Ticker Tape */}
-      {!isAuthScreenActive && <LiveTickerStrip onSelectAsset={openAssetDetails} />}
-
-      {/* Each of the 5 market apps renders its own unique branded app header & navigation */}
+      {/* Live Scrolling Market Ticker Tape — hidden inside standalone market apps */}
+      {!isAuthScreenActive && !activeStandaloneMarket && <LiveTickerStrip onSelectAsset={openAssetDetails} />}
 
       {/* Main Content Canvas */}
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 md:pb-10">
+      <main
+        className={
+          activeStandaloneMarket
+            ? 'flex-1 w-full flex flex-col'
+            : 'flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 md:pb-10'
+        }
+      >
         {selectedAsset ? (
           <AssetDetailsPage
             initialAsset={selectedAsset}
@@ -432,7 +462,8 @@ const AppShell: React.FC = () => {
         {!isAuthScreenActive && <AdBannerSlot placement="app_bottom" className="mt-6" />}
       </main>
 
-      {/* Quiet Educational Footer on Desktop */}
+      {/* Quiet Educational Footer on Desktop — launcher only */}
+      {!activeStandaloneMarket && (
       <footer className="hidden md:block border-t border-slate-200 bg-slate-50 py-5">
         <div className="max-w-7xl mx-auto px-6 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-500">
           <span>{t('footerDisclaimer')}</span>
@@ -446,8 +477,10 @@ const AppShell: React.FC = () => {
           </div>
         </div>
       </footer>
+      )}
 
-      {/* Mobile Fixed Bottom Navigation Bar */}
+      {/* Mobile Fixed Bottom Navigation Bar — launcher only (each market app renders its own!) */}
+      {!activeStandaloneMarket && (
       <nav
         aria-label="Mobile Primary Navigation"
         className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-safe"
@@ -509,6 +542,7 @@ const AppShell: React.FC = () => {
           </button>
         </div>
       </nav>
+      )}
 
       {/* Auto SL / TP Trigger Notification Toast */}
       {lastTriggerNotice && (

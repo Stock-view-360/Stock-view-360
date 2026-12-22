@@ -115,6 +115,8 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
         ? '0.05'
         : '1'
   );
+  const [investInput, setInvestInput] = useState<string>('');
+  const [qtySource, setQtySource] = useState<'qty' | 'invest'>('qty');
   const [showSlTp, setShowSlTp] = useState(
     Boolean(
       (prefill?.stopLossNative && prefill.stopLossNative > 0) ||
@@ -276,7 +278,9 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
     isValidQty && effectiveUnitPriceInr > 0
       ? Number((parsedQty * effectiveUnitPriceInr).toFixed(2))
       : 0;
+  const estimatedFeeInr = Number((orderTotalInr * 0.0005).toFixed(2));
   const simMarginInr = leverage > 0 ? Number((orderTotalInr / leverage).toFixed(2)) : orderTotalInr;
+  const requiredBalanceInr = Number((orderTotalInr + estimatedFeeInr).toFixed(2));
   const quoteBadge = translateQuoteStatus(t, liveAsset.quoteStatus, liveAsset.dataSource);
 
   const parsedSlNative = stopLossInput.trim() ? Number(stopLossInput.trim()) : null;
@@ -483,6 +487,16 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
     }
     if (!isValidLimit) {
       setFeedback({ ok: false, message: t('errInvalidLimitPrice') });
+      return;
+    }
+    const isOpeningOrAdding =
+      (side === 'BUY' && (!openPos || openPos.positionSide === 'LONG')) ||
+      (side === 'SELL' && (!openPos || openPos.positionSide === 'SHORT'));
+    if (isOpeningOrAdding && orderMode !== 'STOP' && requiredBalanceInr > account.virtualBalanceInr + 0.01) {
+      setFeedback({
+        ok: false,
+        message: `Insufficient virtual balance. Required ${formatInr(requiredBalanceInr)} (incl. est. fee ${formatInr(estimatedFeeInr)}), available ${formatInr(account.virtualBalanceInr)}.`,
+      });
       return;
     }
 
@@ -1029,7 +1043,7 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
 
               {step === 'entry' && (
             <form onSubmit={handleReviewOrder} className="space-y-4">
-              {/* BUY / SELL Switch */}
+              {/* LONG / SHORT Switch */}
               <div className="grid grid-cols-2 gap-1.5 p-1 bg-slate-100 rounded-xl">
                 <button
                   type="button"
@@ -1040,7 +1054,7 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {t('demoBuy')}
+                  LONG (Buy)
                 </button>
                 <button
                   type="button"
@@ -1051,7 +1065,7 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  {t('demoSell')}
+                  SHORT (Sell)
                 </button>
               </div>
 
@@ -1245,8 +1259,49 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                 </div>
               )}
 
-              {/* Quantity Input */}
+              {/* Synced Investment Amount (₹) & Order Quantity Inputs */}
               <div className="space-y-2">
+                {!isClosingLongOnly && effectiveUnitPriceInr > 0 && (
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label htmlFor="demo-invest-inr" className="text-xs font-semibold text-slate-700">
+                        Investment Amount (₹)
+                      </label>
+                      <span className="text-[10.5px] text-slate-500 font-mono">
+                        Avail: {formatInr(account.virtualBalanceInr)}
+                      </span>
+                    </div>
+                    <input
+                      id="demo-invest-inr"
+                      type="number"
+                      step="any"
+                      min="0"
+                      value={qtySource === 'invest' ? investInput : orderTotalInr > 0 ? String(orderTotalInr) : ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setQtySource('invest');
+                        setInvestInput(val);
+                        const num = Number(val);
+                        if (Number.isFinite(num) && num > 0 && effectiveUnitPriceInr > 0) {
+                          const rawQty = num / effectiveUnitPriceInr;
+                          const isCryptoLike =
+                            liveAsset.market === 'bitcoin' || liveAsset.market === 'crypto';
+                          setQtyInput(
+                            isCryptoLike
+                              ? Number(rawQty.toFixed(6)).toString()
+                              : Number(rawQty.toFixed(4)).toString()
+                          );
+                        } else if (!val) {
+                          setQtyInput('');
+                        }
+                        setFeedback(null);
+                      }}
+                      className="w-full h-11 px-4 rounded-xl border border-slate-300 bg-white text-sm font-mono tabular-nums font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+                      placeholder="Enter virtual ₹ to invest"
+                    />
+                  </div>
+                )}
+
                 <div className="flex items-center justify-between">
                   <label htmlFor="demo-order-qty" className="text-xs font-semibold text-slate-700">
                     {t('quantity', { unit: liveAsset.lotOrUnitLabel })}
@@ -1269,6 +1324,7 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                   min="0"
                   value={qtyInput}
                   onChange={(e) => {
+                    setQtySource('qty');
                     setQtyInput(e.target.value);
                     setFeedback(null);
                   }}
@@ -1576,9 +1632,22 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-500">{t('virtualBrokerage')}</span>
-                  <span className="font-mono tabular-nums text-emerald-600 font-semibold">
-                    {t('zeroDemoFee')}
+                  <span className="text-slate-500">Est. Trading Fee (0.05% sim.)</span>
+                  <span className="font-mono tabular-nums text-amber-700 font-semibold" dir="ltr">
+                    {formatInr(estimatedFeeInr)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-slate-600 font-semibold">Required Balance</span>
+                  <span
+                    className={`font-mono tabular-nums font-bold ${
+                      !isClosingLongOnly && requiredBalanceInr > account.virtualBalanceInr
+                        ? 'text-red-600'
+                        : 'text-slate-900'
+                    }`}
+                    dir="ltr"
+                  >
+                    {formatInr(requiredBalanceInr)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-xs">
@@ -1704,9 +1773,15 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                   </span>
                 </div>
                 <div className="flex items-center justify-between pt-2 border-t border-slate-200">
-                  <span className="font-semibold text-slate-800">{t('totalOrderValue')}</span>
+                  <span className="text-xs text-slate-500">Est. Trading Fee (0.05% sim.)</span>
+                  <span className="text-xs font-bold font-mono tabular-nums text-amber-700" dir="ltr">
+                    {formatInr(estimatedFeeInr)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold text-slate-800">Required Balance (incl. fee)</span>
                   <span className="text-base font-extrabold font-mono tabular-nums text-slate-900" dir="ltr">
-                    {formatInr(orderTotalInr)}
+                    {formatInr(requiredBalanceInr)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between text-xs">

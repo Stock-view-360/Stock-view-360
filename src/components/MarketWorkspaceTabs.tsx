@@ -7,6 +7,7 @@ import {
   History,
   LayoutDashboard,
   Lock,
+  Repeat2,
   Settings,
   ShieldAlert,
   Star,
@@ -540,14 +541,33 @@ export const MarketPositionsPanel: React.FC<MarketPositionsPanelProps> = ({
   const { t } = useLanguage();
   const {
     positions,
+    closedPositions,
     positionMetrics,
     allAssetsMap,
     isTradingUnlocked,
     firebaseUser,
+    updatePositionSlTp,
+    executeDemoOrder,
   } = useTrading();
   const [closingPos, setClosingPos] = useState<DemoPosition | null>(null);
   const [editingSlTp, setEditingSlTp] = useState<DemoPosition | null>(null);
+  const [busyAssetId, setBusyAssetId] = useState<string | null>(null);
+  const [posToast, setPosToast] = useState<{ ok: boolean; text: string } | null>(null);
   const extrasVer = useProExtrasVersion();
+
+  const realizedMarketPnl = useMemo(
+    () =>
+      closedPositions
+        .filter((c) => c.market === marketId)
+        .reduce((sum, c) => sum + (c.realizedPnlInr ?? 0), 0),
+    [closedPositions, marketId]
+  );
+
+  useEffect(() => {
+    if (!posToast) return;
+    const tId = setTimeout(() => setPosToast(null), 3600);
+    return () => clearTimeout(tId);
+  }, [posToast]);
 
   const trailsMap = useMemo(() => {
     void extrasVer;
@@ -607,9 +627,28 @@ export const MarketPositionsPanel: React.FC<MarketPositionsPanelProps> = ({
 
   return (
     <section className="space-y-3">
-      <h2 className="text-base font-bold text-slate-900">
-        {getMarketDisplayName(marketId)} Open Positions ({mPositions.length})
-      </h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="text-base font-bold text-slate-900">
+          {getMarketDisplayName(marketId)} Open Positions ({mPositions.length})
+        </h2>
+        <div className="text-xs font-mono tabular-nums px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200">
+          Realized P&amp;L:{' '}
+          <strong className={realizedMarketPnl >= 0 ? 'text-[#089981]' : 'text-[#F23645]'}>
+            {formatSignedInr(realizedMarketPnl)}
+          </strong>
+        </div>
+      </div>
+      {posToast && (
+        <div
+          className={`px-3 py-2 rounded-xl border text-xs font-semibold ${
+            posToast.ok
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              : 'bg-red-50 border-red-200 text-red-800'
+          }`}
+        >
+          {posToast.text}
+        </div>
+      )}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
         {mPositions.map((pos) => {
           const metric = positionMetrics[pos.assetId];
@@ -656,17 +695,27 @@ export const MarketPositionsPanel: React.FC<MarketPositionsPanelProps> = ({
                 </div>
               </div>
 
-              <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums bg-slate-50 rounded-xl p-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono tabular-nums bg-slate-50 rounded-xl p-2.5">
                 <div>
-                  <div className="text-[10px] font-sans text-slate-500">Qty</div>
+                  <div className="text-[10px] font-sans text-slate-500">Size</div>
                   <div className="font-bold text-slate-900" dir="ltr">
                     {Number(pos.quantity.toFixed(6))}
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] font-sans text-slate-500">Avg Entry</div>
+                  <div className="text-[10px] font-sans text-slate-500">Entry Price</div>
                   <div className="font-bold text-slate-900" dir="ltr">
                     {formatInr(pos.avgBuyPriceInr || pos.entryPriceInr)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] font-sans text-slate-500">Market Price</div>
+                  <div className="font-bold text-blue-700" dir="ltr">
+                    {liveAsset && liveAsset.priceInr > 0
+                      ? formatInr(liveAsset.priceInr)
+                      : metric?.currentPriceInr
+                        ? formatInr(metric.currentPriceInr)
+                        : '—'}
                   </div>
                 </div>
                 <div>
@@ -739,21 +788,69 @@ export const MarketPositionsPanel: React.FC<MarketPositionsPanelProps> = ({
                 );
               })()}
 
-              <div className="flex items-center gap-2 pt-1 border-t border-slate-100">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-1 border-t border-slate-100">
                 <button
                   type="button"
                   onClick={() => setEditingSlTp(pos)}
-                  className="flex-1 min-h-[38px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-800 inline-flex items-center justify-center gap-1"
+                  className="min-h-[36px] rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-800 inline-flex items-center justify-center gap-1"
                 >
                   <ShieldAlert className="w-3.5 h-3.5" />
                   SL / TP
                 </button>
                 <button
                   type="button"
-                  onClick={() => setClosingPos(pos)}
-                  className="flex-1 min-h-[38px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold"
+                  disabled={busyAssetId === pos.assetId}
+                  onClick={async () => {
+                    const beNative = pos.avgBuyPriceNative || pos.entryPriceNative;
+                    if (!beNative || beNative <= 0) return;
+                    setBusyAssetId(pos.assetId);
+                    const res = await updatePositionSlTp(
+                      pos.assetId,
+                      beNative,
+                      pos.takeProfitNative ?? null
+                    );
+                    setBusyAssetId(null);
+                    setPosToast({
+                      ok: res.ok,
+                      text: res.ok
+                        ? `${pos.symbol}: Stop Loss moved to Break Even (${beNative.toFixed(pos.market === 'forex' ? 4 : 2)}).`
+                        : res.message || 'Could not move SL to Break Even.',
+                    });
+                  }}
+                  className="min-h-[36px] rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-[11px] font-bold text-blue-700 disabled:opacity-50"
                 >
-                  Close Position
+                  Break Even
+                </button>
+                <button
+                  type="button"
+                  disabled={busyAssetId === pos.assetId || !liveAsset || liveAsset.priceNative <= 0}
+                  onClick={async () => {
+                    if (!liveAsset) return;
+                    setBusyAssetId(pos.assetId);
+                    const oppSide = isLong ? 'SELL' : 'BUY';
+                    const doubleQty = Number((pos.quantity * 2).toFixed(6));
+                    const res = await executeDemoOrder(liveAsset, oppSide, doubleQty, {
+                      orderType: 'MARKET',
+                    });
+                    setBusyAssetId(null);
+                    setPosToast({
+                      ok: res.ok,
+                      text: res.ok
+                        ? `${pos.symbol}: Reversed to ${isLong ? 'SHORT' : 'LONG'} ${Number(pos.quantity.toFixed(6))} @ market.`
+                        : res.message || 'Could not reverse position.',
+                    });
+                  }}
+                  className="min-h-[36px] rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-[11px] font-bold text-amber-800 inline-flex items-center justify-center gap-1 disabled:opacity-50"
+                >
+                  <Repeat2 className="w-3.5 h-3.5" />
+                  Reverse
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setClosingPos(pos)}
+                  className="min-h-[36px] rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold"
+                >
+                  Close
                 </button>
               </div>
             </div>

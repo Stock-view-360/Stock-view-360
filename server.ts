@@ -2744,7 +2744,7 @@ async function resolveSingleAssetQuote(
 
 function formatChartLabel(tsMs: number, timeframe: ChartTimeframe, marketId: MarketId): string {
   const d = new Date(tsMs);
-  const isIntraday = ['1m', '5m', '15m', '30m', '1h', '4h'].includes(timeframe);
+  const isIntraday = ['1m', '3m', '5m', '15m', '30m', '1h', '4h'].includes(timeframe);
   const timeZone =
     marketId === 'india' ? 'Asia/Kolkata' : marketId === 'us' ? 'America/New_York' : 'UTC';
   const locale = marketId === 'us' ? 'en-US' : 'en-IN';
@@ -2806,7 +2806,7 @@ async function getChartFeed(
   const cacheKey = hasBefore
     ? `chart_${marketId}_${symbol}_${timeframe}_${currency}_b${Math.floor(beforeTs! / 60_000)}`
     : `chart_${marketId}_${symbol}_${timeframe}_${currency}`;
-  const isIntraday = ['1m', '5m', '15m', '30m', '1h', '4h'].includes(timeframe);
+  const isIntraday = ['1m', '3m', '5m', '15m', '30m', '1h', '4h'].includes(timeframe);
   const cached = chartCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.data;
@@ -2815,11 +2815,12 @@ async function getChartFeed(
   const { rate: usdInrRate } = await getLiveUsdInrRate();
   const marketStatus = getMarketStatus(marketId);
 
-  // 1) Binance Public Klines for Bitcoin & Crypto (supports true 1m, 5m, 15m, 1h, 4h, 1D, 1W, 1M, 3M, 1Y)
+  // 1) Binance Public Klines for Bitcoin & Crypto (supports true 1m, 3m, 5m, 15m, 30m, 1h, 4h, 1D, 1W, 1M, 3M, 1Y)
   if (marketId === 'bitcoin' || marketId === 'crypto') {
     const cleanSym = symbol.toUpperCase().replace(/[^A-Z0-9]/g, '');
     const binanceIntervalMap: Record<ChartTimeframe, { interval: string; limit: number }> = {
       '1m': { interval: '1m', limit: 500 },
+      '3m': { interval: '3m', limit: 500 },
       '5m': { interval: '5m', limit: 500 },
       '15m': { interval: '15m', limit: 500 },
       '30m': { interval: '30m', limit: 500 },
@@ -2883,6 +2884,7 @@ async function getChartFeed(
   if (!hasBefore && isProviderKeyUsable('twelveData', twelveDataKey) && (marketId === 'india' || marketId === 'us' || marketId === 'forex')) {
     const tdIntervalMap: Record<ChartTimeframe, { interval: string; outputsize: number }> = {
       '1m': { interval: '1min', outputsize: 180 },
+      '3m': { interval: '3min', outputsize: 180 },
       '5m': { interval: '5min', outputsize: 180 },
       '15m': { interval: '15min', outputsize: 180 },
       '30m': { interval: '30min', outputsize: 180 },
@@ -2970,6 +2972,7 @@ async function getChartFeed(
   // 2) Yahoo Finance v8 Chart (Indian indices/stocks, US stocks, Forex pairs, and fallback Crypto)
   const yahooIntervalMap: Record<ChartTimeframe, { interval: string; range: string; pageSpanSec: number; canPage: boolean }> = {
     '1m': { interval: '1m', range: '7d', pageSpanSec: 7 * 86_400, canPage: true },
+    '3m': { interval: '2m', range: '5d', pageSpanSec: 5 * 86_400, canPage: true },
     '5m': { interval: '5m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },
     '15m': { interval: '15m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },
     '30m': { interval: '30m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },
@@ -3582,7 +3585,7 @@ async function startServer() {
   app.get('/api/chart/:marketId/:symbol', async (req, res) => {
     const marketId = req.params.marketId as MarketId;
     const symbol = req.params.symbol;
-    const validRanges: ChartTimeframe[] = ['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y'];
+    const validRanges: ChartTimeframe[] = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y'];
     const timeframe = (validRanges.includes(String(req.query.range) as ChartTimeframe)
       ? req.query.range
       : '5m') as ChartTimeframe;

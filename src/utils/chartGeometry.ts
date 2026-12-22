@@ -122,3 +122,131 @@ export function formatChartPriceInput(val: number, marketId: string): string {
   if (val >= 1) return val.toFixed(4);
   return val.toFixed(6);
 }
+
+export function clampStrokeWidth(width?: number): number {
+  if (typeof width !== 'number' || !Number.isFinite(width)) return 2;
+  return Math.max(1, Math.min(6, Math.round(width)));
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '').trim();
+  const full =
+    clean.length === 3
+      ? clean
+          .split('')
+          .map((c) => c + c)
+          .join('')
+      : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) {
+    return `rgba(56, 189, 248, ${alpha})`;
+  }
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+/**
+ * Deletes an individual vertex from a multi-point drawing (such as Zigzag).
+ * Returns null when deletion would leave fewer than minPoints vertices (caller should delete the drawing).
+ */
+export function removeDrawingPointAt(
+  drawing: ChartDrawing,
+  pointIdx: number,
+  minPoints = 2
+): ChartDrawing | null {
+  if (pointIdx < 0 || pointIdx >= drawing.points.length) return drawing;
+  if (drawing.points.length <= minPoints) return null;
+  const nextPoints = drawing.points.filter((_, idx) => idx !== pointIdx);
+  return { ...drawing, points: nextPoints };
+}
+
+/**
+ * Computes the vertical pixel offset for a 3-point Trend Channel relative to its base line (p1->p2)
+ * at the horizontal position of p3.
+ */
+export function computeTrendChannelOffsetY(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  x3: number,
+  y3: number
+): number {
+  if (Math.abs(x2 - x1) < 0.001) return y3 - y1;
+  const t = (x3 - x1) / (x2 - x1);
+  const baseAtX3 = y1 + t * (y2 - y1);
+  return y3 - baseAtX3;
+}
+
+/**
+ * Converts a fractional bar index into a smoothly interpolated timestamp,
+ * extrapolating cleanly past both the left edge (< 0) and right edge (>= N).
+ */
+export function barIndexToTimestamp(
+  barIdx: number,
+  points: ChartPoint[],
+  fallbackStepMs = 60_000
+): number {
+  const N = points.length;
+  if (N === 0) return Date.now();
+  const safeStep = Number.isFinite(fallbackStepMs) && fallbackStepMs > 0 ? fallbackStepMs : 60_000;
+  if (barIdx <= 0) {
+    return points[0].timestamp + barIdx * safeStep;
+  }
+  if (barIdx >= N - 1) {
+    return points[N - 1].timestamp + (barIdx - (N - 1)) * safeStep;
+  }
+  const lo = Math.floor(barIdx);
+  const hi = Math.min(N - 1, lo + 1);
+  const frac = barIdx - lo;
+  const t0 = points[lo].timestamp;
+  const t1 = points[hi].timestamp;
+  return t0 + frac * (t1 - t0);
+}
+
+/**
+ * Moves a single vertex/endpoint of a drawing to (targetBar, targetPrice) without altering other points.
+ */
+export function moveDrawingPointAt(
+  origPoints: ChartDrawingPoint[],
+  pointIdx: number,
+  targetBar: number,
+  targetPrice: number,
+  points: ChartPoint[],
+  fallbackStepMs = 60_000
+): ChartDrawingPoint[] {
+  const safePrice = Math.max(0.000001, targetPrice);
+  const nextTs = barIndexToTimestamp(targetBar, points, fallbackStepMs);
+  return origPoints.map((pt, idx) =>
+    idx === pointIdx
+      ? {
+          timestamp: nextTs,
+          barIdxFallback: targetBar,
+          price: safePrice,
+        }
+      : pt
+  );
+}
+
+/**
+ * Translates every point in a drawing together by (dBar, dPrice) smoothly in fractional bar coordinates,
+ * preserving exact Trend Line / Zigzag / Channel shape and slope.
+ */
+export function translateDrawingPoints(
+  origPoints: ChartDrawingPoint[],
+  dBar: number,
+  dPrice: number,
+  points: ChartPoint[],
+  fallbackStepMs = 60_000
+): ChartDrawingPoint[] {
+  return origPoints.map((pt) => {
+    const origBar = resolveDrawingBarIndex(pt, points);
+    const nextBar = origBar + dBar;
+    return {
+      timestamp: barIndexToTimestamp(nextBar, points, fallbackStepMs),
+      barIdxFallback: nextBar,
+      price: Math.max(0.000001, pt.price + dPrice),
+    };
+  });
+}

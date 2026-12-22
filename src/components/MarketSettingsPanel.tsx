@@ -16,7 +16,7 @@ interface MarketSettingsPanelProps {
   onOpenGlobalSettings?: () => void;
 }
 
-const TIMEFRAMES: ChartTimeframe[] = ['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M'];
+const TIMEFRAMES: ChartTimeframe[] = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M'];
 const ORDER_PRESETS = [5000, 10000, 25000, 50000, 100000];
 
 export const MarketSettingsPanel: React.FC<MarketSettingsPanelProps> = ({

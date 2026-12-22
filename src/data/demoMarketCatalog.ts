@@ -504,6 +504,7 @@ export function generateDeterministicSeries(
 ): ChartPoint[] {
   const countMap: Record<ChartTimeframe, number> = {
     '1m': 60,
+    '3m': 60,
     '5m': 60,
     '15m': 60,
     '30m': 60,
@@ -517,6 +518,7 @@ export function generateDeterministicSeries(
   };
   const stepMsMap: Record<ChartTimeframe, number> = {
     '1m': 60 * 1000,
+    '3m': 3 * 60 * 1000,
     '5m': 5 * 60 * 1000,
     '15m': 15 * 60 * 1000,
     '30m': 30 * 60 * 1000,
@@ -538,7 +540,7 @@ export function generateDeterministicSeries(
     seed = (seed * 31 + symbol.charCodeAt(i)) % 100000;
   }
   const volatility =
-    timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '30m' || timeframe === '1h' || timeframe === '4h'
+    timeframe === '1m' || timeframe === '3m' || timeframe === '5m' || timeframe === '15m' || timeframe === '30m' || timeframe === '1h' || timeframe === '4h'
       ? 0.008
       : timeframe === '1D'
         ? 0.015
@@ -565,7 +567,7 @@ export function generateDeterministicSeries(
     rawCloses.push(Math.max(val, currentPrice * 0.15));
   }
 
-  const isIntraday = timeframe === '1m' || timeframe === '5m' || timeframe === '15m' || timeframe === '30m' || timeframe === '1h' || timeframe === '4h';
+  const isIntraday = timeframe === '1m' || timeframe === '3m' || timeframe === '5m' || timeframe === '15m' || timeframe === '30m' || timeframe === '1h' || timeframe === '4h';
   const points: ChartPoint[] = [];
   for (let i = 0; i < count; i++) {
     const ts = now - (count - 1 - i) * stepMs;

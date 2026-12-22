@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext.tsx';
 import { useTrading } from '../context/TradingContext.tsx';
+import { getLiveMarketSession } from '../utils/marketHours.ts';
 import { apiUrl, hasConfiguredBackend } from '../lib/apiBase.ts';
 import { getFallbackAsset } from '../lib/clientMarketFallback.ts';
 import type { MarketAsset } from '../types/market.ts';
@@ -32,6 +33,8 @@ import { GrowwDeltaPanels } from './GrowwDeltaPanels.tsx';
 import { DemoTradeModal } from './DemoTradeModal.tsx';
 import { ClosePositionModal } from './ClosePositionModal.tsx';
 import { EditSlTpModal } from './EditSlTpModal.tsx';
+import { MarketAppTopBar } from './MarketAppChrome.tsx';
+import { MARKET_APP_THEMES } from '../markets/themes.ts';
 
 interface AssetDetailsPageProps {
   initialAsset: MarketAsset;
@@ -50,7 +53,6 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
     positionMetrics,
     registerAssets,
     allAssetsMap,
-    feeds,
     wsConnected,
     getReservedSellQuantity,
     getAvailableSellQuantity,
@@ -144,43 +146,48 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
   const isUp = (asset.changePercent ?? 0) >= 0;
   const hasPrice = typeof asset.priceInr === 'number' && Number.isFinite(asset.priceInr) && asset.priceInr > 0 && !asset.quotePending;
   const quoteBadge = translateQuoteStatus(t, asset.quoteStatus, asset.dataSource);
-  const marketStatus = feeds[asset.market]?.marketStatus;
+  const [clockNow, setClockNow] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setClockNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
-  const translateSessionStatus = (label?: string) => {
-    if (label === 'OPEN') return t('marketOpen');
-    if (label === 'CLOSED') return t('marketClosed');
-    if (label === '24/7 OPEN') return t('market247');
-    if (label === '24/5 OPEN') return t('market245');
-    return label || '';
-  };
+  const liveSession = getLiveMarketSession(asset.market, clockNow);
+  const marketTheme = MARKET_APP_THEMES[asset.market];
 
   return (
-    <div className="space-y-6 pb-36 md:pb-0">
-      {/* Top Navigation & Actions */}
+    <div className={`min-h-screen flex flex-col ${marketTheme.canvasBg}`}>
+      <MarketAppTopBar
+        marketId={asset.market}
+        sessionStatusLabel={liveSession.shortLabel}
+        isOpen={liveSession.isOpen}
+        loading={loadingQuote}
+        backLabel={t('backToMarket')}
+        onBack={onBack}
+        onRefresh={() => void loadAssetDetails()}
+      />
+      <div className="flex-1 w-full max-w-7xl mx-auto px-3 sm:px-5 py-4 pb-24 md:pb-10 space-y-5">
+      {/* Top Asset Title & Watchlist Actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
-          <button
-            type="button"
-            onClick={onBack}
-            aria-label={t('backToMarket')}
-            className="min-w-[44px] min-h-[44px] rounded-xl border border-slate-200 bg-white flex items-center justify-center text-slate-700 hover:bg-slate-50 transition-colors shrink-0"
-          >
-            <ArrowLeft className="w-5 h-5 rtl:rotate-180" />
-          </button>
           <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
               <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">{asset.symbol}</h1>
               <span className="text-xs font-semibold text-slate-500">· {asset.exchange}</span>
               <span className={`text-xs font-bold ${quoteBadge.toneClass}`}>· {quoteBadge.label}</span>
-              {marketStatus && (
-                <span
-                  className={`text-xs font-bold ${
-                    marketStatus.isOpen ? 'text-emerald-700' : 'text-slate-600'
-                  }`}
-                >
-                  · {translateSessionStatus(marketStatus.statusLabel)}
-                </span>
-              )}
+              <span
+                className={`text-xs font-bold ${
+                  liveSession.tone === 'emerald'
+                    ? 'text-emerald-700'
+                    : liveSession.tone === 'cyan'
+                      ? 'text-cyan-700'
+                      : liveSession.tone === 'amber'
+                        ? 'text-amber-700'
+                        : 'text-slate-600'
+                }`}
+              >
+                · {liveSession.shortLabel} ({liveSession.countdownText})
+              </span>
             </div>
             <p className="text-xs sm:text-sm text-slate-600 truncate">
               {asset.name} · {translateMarketName(t, asset.market)} · {asset.sectorOrCategory}
@@ -359,7 +366,7 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
         currency={chartCurrency}
         asset={asset}
         valueFormat={asset.isSimulatedIndex ? 'index' : 'currency'}
-        timeframes={['1m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+        timeframes={['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
         height={380}
         assetName={asset.name}
         livePrice={
@@ -541,7 +548,10 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
           <div className="p-4 rounded-xl border border-slate-200 bg-white">
             <div className="text-xs text-slate-500">{t('marketStatusLabel')}</div>
             <div className="text-sm font-bold text-slate-900 mt-1">
-              {marketStatus ? translateSessionStatus(marketStatus.statusLabel) : quoteBadge.label}
+              {liveSession.shortLabel}
+            </div>
+            <div className="text-[11px] font-mono text-slate-500 mt-0.5" dir="ltr">
+              {liveSession.sessionHoursIst}
             </div>
           </div>
           <div className="p-4 rounded-xl border border-slate-200 bg-white">
@@ -579,16 +589,16 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
         />
       )}
 
-      {/* Sticky Mobile Groww / Delta Style Bottom BUY / SELL Action Bar */}
+      {/* Sticky Mobile Bottom BUY / SELL Action Bar (anchored flush to bottom since global nav is hidden) */}
       {hasPrice && (
-        <div className="md:hidden fixed bottom-16 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 px-3 py-2.5 flex items-center gap-2.5 shadow-lg">
+        <div className={`md:hidden fixed bottom-0 inset-x-0 z-30 border-t backdrop-blur-md px-3 py-2.5 pb-safe flex items-center gap-2.5 shadow-lg ${marketTheme.bottomBarBg}`}>
           <button
             type="button"
             onClick={() => {
               setTradePrefill(undefined);
               setTradeSide('SELL');
             }}
-            className="flex-1 min-h-[46px] rounded-xl bg-[#F23645] hover:bg-[#d82a39] text-white text-sm font-extrabold transition-colors"
+            className={`flex-1 min-h-[46px] rounded-xl text-sm font-extrabold transition-colors ${marketTheme.sellBtn}`}
           >
             {t('demoSell')}
           </button>
@@ -598,12 +608,13 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
               setTradePrefill(undefined);
               setTradeSide('BUY');
             }}
-            className="flex-1 min-h-[46px] rounded-xl bg-[#089981] hover:bg-[#07826d] text-white text-sm font-extrabold transition-colors"
+            className={`flex-1 min-h-[46px] rounded-xl text-sm font-extrabold transition-colors ${marketTheme.buyBtn}`}
           >
             {t('demoBuy')}
           </button>
         </div>
       )}
+      </div>
     </div>
   );
 };

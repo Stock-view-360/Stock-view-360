@@ -31,8 +31,9 @@ import {
   DEMO_US_INDICES,
   DEMO_US_STOCKS as DEMO_US_LIST,
 } from '../data/demoMarketCatalog.ts';
-import { formatMarketLiveClock, MARKET_APP_THEMES } from '../markets/themes.ts';
+import { MARKET_APP_THEMES } from '../markets/themes.ts';
 import type { MarketAsset, MarketId, MarketIndex } from '../types/market.ts';
+import { getLiveMarketSession } from '../utils/marketHours.ts';
 import {
   formatInr,
   formatNativeAssetPrice,
@@ -241,18 +242,11 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
     watchCount: watchlist.filter((w) => w.market === mId).length,
   });
 
-  const translateSessionStatus = (label?: string) => {
-    if (label === 'OPEN') return t('marketOpen');
-    if (label === 'CLOSED') return t('marketClosed');
-    if (label === '24/7 OPEN') return t('market247');
-    if (label === '24/5 OPEN') return t('market245');
-    return label || '';
-  };
-
   const getCardHeadline = (mId: MarketId) => {
     const summary = Array.isArray(overview?.markets)
       ? overview.markets.find((m) => m?.marketId === mId)
       : undefined;
+    const liveSession = getLiveMarketSession(mId, clockNow);
 
     if (mId === 'india') {
       const nifty = indiaIndices.find((i) => i.symbol === 'NIFTY50');
@@ -263,8 +257,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
         pct: nifty ? nifty.changePercent : summary?.headlineChangePercent ?? 0,
         secondaryLabel: 'SENSEX',
         secondaryValue: sensex && sensex.value > 0 ? sensex.value.toLocaleString('en-IN', { maximumFractionDigits: 2 }) : '—',
-        isOpen: summary?.marketStatus?.isOpen ?? false,
-        statusLabel: translateSessionStatus(summary?.marketStatus?.statusLabel) || 'NSE/BSE',
+        isOpen: liveSession.isOpen,
+        statusLabel: liveSession.shortLabel,
+        liveSession,
         lastUpdated: summary?.lastUpdated,
       };
     }
@@ -278,8 +273,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
         pct: nasdaq ? nasdaq.changePercent : summary?.headlineChangePercent ?? 0,
         secondaryLabel: 'S&P 500',
         secondaryValue: sp && sp.value > 0 ? sp.value.toLocaleString('en-US', { maximumFractionDigits: 2 }) : '—',
-        isOpen: summary?.marketStatus?.isOpen ?? false,
-        statusLabel: translateSessionStatus(summary?.marketStatus?.statusLabel) || 'NASDAQ/NYSE',
+        isOpen: liveSession.isOpen,
+        statusLabel: liveSession.shortLabel,
+        liveSession,
         lastUpdated: summary?.lastUpdated,
       };
     }
@@ -291,8 +287,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
         pct: bitcoinAsset.changePercent ?? 0,
         secondaryLabel: 'BTC/INR',
         secondaryValue: bitcoinAsset.priceInr > 0 ? formatInr(bitcoinAsset.priceInr) : '—',
-        isOpen: true,
-        statusLabel: t('market247'),
+        isOpen: liveSession.isOpen,
+        statusLabel: liveSession.shortLabel,
+        liveSession,
         lastUpdated: bitcoinAsset.lastUpdated || summary?.lastUpdated,
       };
     }
@@ -306,8 +303,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
         pct: eth?.changePercent ?? 0,
         secondaryLabel: sol?.symbol || 'SOL',
         secondaryValue: sol ? formatNativeAssetPrice(sol) : '—',
-        isOpen: true,
-        statusLabel: t('market247'),
+        isOpen: liveSession.isOpen,
+        statusLabel: liveSession.shortLabel,
+        liveSession,
         lastUpdated: eth?.lastUpdated || summary?.lastUpdated,
       };
     }
@@ -320,8 +318,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
       pct: eur?.changePercent ?? 0,
       secondaryLabel: gbp?.symbol || 'GBP/USD',
       secondaryValue: gbp ? formatNativeAssetPrice(gbp) : '—',
-      isOpen: summary?.marketStatus?.isOpen ?? true,
-      statusLabel: translateSessionStatus(summary?.marketStatus?.statusLabel) || t('market245'),
+      isOpen: liveSession.isOpen,
+      statusLabel: liveSession.shortLabel,
+      liveSession,
       lastUpdated: eur?.lastUpdated || summary?.lastUpdated,
     };
   };
@@ -412,7 +411,15 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
     const theme = MARKET_APP_THEMES[mId];
     const Icon = MARKET_ICONS[mId];
     const { openCount, watchCount } = getMarketCounts(mId);
-    const liveClock = formatMarketLiveClock(clockNow, theme.timeZoneIana, theme.timezone);
+    const liveSession = getLiveMarketSession(mId, clockNow);
+    const badgeTone =
+      liveSession.tone === 'emerald'
+        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+        : liveSession.tone === 'cyan'
+          ? 'bg-cyan-50 text-cyan-700 border-cyan-200'
+          : liveSession.tone === 'amber'
+            ? 'bg-amber-50 text-amber-700 border-amber-200'
+            : 'bg-slate-100 text-slate-600 border-slate-200';
 
     return (
       <section
@@ -436,17 +443,51 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
                   <span className={`text-[10.5px] font-bold px-2 py-0.5 rounded-md border ${MARKET_BADGE_CLASSES[mId]}`}>
                     {theme.shortBrand}
                   </span>
+                  <span className={`text-[10px] font-extrabold px-2 py-0.5 rounded-md border inline-flex items-center gap-1 ${badgeTone}`}>
+                    <span
+                      className={`w-1.5 h-1.5 rounded-full ${
+                        liveSession.tone === 'emerald'
+                          ? 'bg-emerald-500 animate-pulse'
+                          : liveSession.tone === 'cyan'
+                            ? 'bg-cyan-500 animate-pulse'
+                            : liveSession.tone === 'amber'
+                              ? 'bg-amber-500 animate-pulse'
+                              : 'bg-slate-400'
+                      }`}
+                    />
+                    {liveSession.shortLabel}
+                  </span>
                 </div>
-                <p className="text-xs text-slate-500 mt-0.5 truncate">{subtitle}</p>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  {subtitle}
+                  <span className="hidden sm:inline font-semibold text-slate-600">
+                    {' '}· {liveSession.sessionHoursIst}
+                  </span>
+                </p>
               </div>
             </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[11px] font-mono tabular-nums text-slate-600">
-                <Clock className="w-3.5 h-3.5 text-slate-400" />
-                <span dir="ltr">{liveClock}</span>
+              <div
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[10.5px] font-mono tabular-nums text-slate-700"
+                title={liveSession.statusText}
+              >
+                <Clock className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                <span dir="ltr">
+                  {liveSession.liveDateText} · {liveSession.liveClockText}
+                </span>
+                {liveSession.tzCode !== 'IST' && (
+                  <span className="hidden xl:inline text-slate-500" dir="ltr">
+                    ({liveSession.istClockText})
+                  </span>
+                )}
+                {liveSession.nextEventKind && (
+                  <span className="hidden md:inline font-sans font-bold text-blue-600">
+                    · {liveSession.countdownText}
+                  </span>
+                )}
               </div>
-              <div className="hidden md:flex items-center gap-2 text-[11px] font-semibold text-slate-500 px-1">
+              <div className="hidden xl:flex items-center gap-2 text-[11px] font-semibold text-slate-500 px-1">
                 <span>{openCount} open</span>
                 <span>·</span>
                 <span>{watchCount} saved</span>
@@ -752,10 +793,28 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
                         <Icon className="w-5 h-5" />
                       </div>
                       <span
-                        className={`text-[10.5px] font-bold whitespace-nowrap ${
-                          head.isOpen ? 'text-emerald-600' : 'text-slate-500'
+                        className={`text-[10px] font-extrabold whitespace-nowrap inline-flex items-center gap-1 ${
+                          head.liveSession.tone === 'emerald'
+                            ? 'text-emerald-600'
+                            : head.liveSession.tone === 'cyan'
+                              ? 'text-cyan-700'
+                              : head.liveSession.tone === 'amber'
+                                ? 'text-amber-600'
+                                : 'text-slate-500'
                         }`}
+                        title={head.liveSession.statusText}
                       >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            head.liveSession.tone === 'emerald'
+                              ? 'bg-emerald-500 animate-pulse'
+                              : head.liveSession.tone === 'cyan'
+                                ? 'bg-cyan-500 animate-pulse'
+                                : head.liveSession.tone === 'amber'
+                                  ? 'bg-amber-500 animate-pulse'
+                                  : 'bg-slate-400'
+                          }`}
+                        />
                         {head.statusLabel}
                       </span>
                     </div>
@@ -797,12 +856,26 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
                         {head.secondaryValue}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between gap-1 text-[10px] text-slate-400 font-mono tabular-nums pt-0.5">
-                      <span>{openCount > 0 ? `${openCount} open` : `${watchCount} saved`}</span>
-                      <span className="truncate" dir="ltr">
-                        {theme.timezone}
-                        {head.lastUpdated ? ` · ${formatQuoteTimestamp(head.lastUpdated)}` : ''}
-                      </span>
+                    <div className="pt-1 border-t border-slate-100/80 space-y-0.5 text-[10px] font-mono tabular-nums">
+                      <div className="flex items-center justify-between gap-1 text-slate-500">
+                        <span className="truncate font-semibold text-slate-700" dir="ltr">
+                          {head.liveSession.liveClockText}
+                        </span>
+                        <span className="truncate shrink-0 text-slate-400" dir="ltr">
+                          {head.liveSession.liveDateText}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-1 text-slate-500">
+                        <span className="truncate font-sans font-semibold text-blue-600">
+                          {head.liveSession.countdownText}
+                        </span>
+                        <span className="shrink-0 text-slate-400">
+                          {openCount > 0 ? `${openCount} open` : `${watchCount} saved`}
+                        </span>
+                      </div>
+                      <div className="text-[9.5px] font-sans text-slate-400 truncate" dir="ltr">
+                        Hours: {head.liveSession.sessionHoursIst}
+                      </div>
                     </div>
                   </div>
 

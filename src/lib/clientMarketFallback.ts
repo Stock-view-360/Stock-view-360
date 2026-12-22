@@ -23,6 +23,7 @@ import type {
 } from '../types/market.ts';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { formatFxPrice, formatInr, formatUsd } from '../utils/formatters.ts';
+import { getLiveMarketSession } from '../utils/marketHours.ts';
 
 interface CachedValue<T> {
   expiresAt: number;
@@ -74,74 +75,24 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 4500): Promise<T
 }
 
 export function getClientMarketStatus(marketId: MarketId): MarketStatusInfo {
-  if (marketId === 'bitcoin' || marketId === 'crypto') {
-    return {
-      isOpen: true,
-      statusLabel: '24/7 OPEN',
-      sessionHours: '24/7 Continuous Spot',
-      timezone: 'UTC',
-    };
-  }
-  if (marketId === 'forex') {
-    const now = new Date();
-    const utcDay = now.getUTCDay();
-    const utcHour = now.getUTCHours();
-    const isClosed = utcDay === 6 || (utcDay === 5 && utcHour >= 22) || (utcDay === 0 && utcHour < 22);
-    return {
-      isOpen: !isClosed,
-      statusLabel: isClosed ? 'CLOSED' : '24/5 OPEN',
-      sessionHours: 'Sun 22:00 – Fri 22:00 UTC',
-      timezone: 'UTC',
-    };
-  }
-  if (marketId === 'india') {
-    try {
-      const fmt = new Intl.DateTimeFormat('en-US', {
-        timeZone: 'Asia/Kolkata',
-        weekday: 'short',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      });
-      const parts = fmt.formatToParts(new Date());
-      const weekday = parts.find((p) => p.type === 'weekday')?.value || 'Mon';
-      const hour = Number(parts.find((p) => p.type === 'hour')?.value || 0) % 24;
-      const minute = Number(parts.find((p) => p.type === 'minute')?.value || 0);
-      const total = hour * 60 + minute;
-      const isOpen = weekday !== 'Sat' && weekday !== 'Sun' && total >= 9 * 60 + 15 && total <= 15 * 60 + 30;
-      return {
-        isOpen,
-        statusLabel: isOpen ? 'OPEN' : 'CLOSED',
-        sessionHours: '09:15 – 15:30 IST (Mon–Fri)',
-        timezone: 'IST',
-      };
-    } catch {
-      return { isOpen: false, statusLabel: 'CLOSED', sessionHours: '09:15 – 15:30 IST', timezone: 'IST' };
-    }
-  }
-  try {
-    const fmt = new Intl.DateTimeFormat('en-US', {
-      timeZone: 'America/New_York',
-      weekday: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-    const parts = fmt.formatToParts(new Date());
-    const weekday = parts.find((p) => p.type === 'weekday')?.value || 'Mon';
-    const hour = Number(parts.find((p) => p.type === 'hour')?.value || 0) % 24;
-    const minute = Number(parts.find((p) => p.type === 'minute')?.value || 0);
-    const total = hour * 60 + minute;
-    const isOpen = weekday !== 'Sat' && weekday !== 'Sun' && total >= 9 * 60 + 30 && total <= 16 * 60;
-    return {
-      isOpen,
-      statusLabel: isOpen ? 'OPEN' : 'CLOSED',
-      sessionHours: '09:30 – 16:00 ET (Mon–Fri)',
-      timezone: 'ET',
-    };
-  } catch {
-    return { isOpen: false, statusLabel: 'CLOSED', sessionHours: '09:30 – 16:00 ET', timezone: 'ET' };
-  }
+  const s = getLiveMarketSession(marketId, Date.now());
+  const statusLabel: MarketStatusInfo['statusLabel'] =
+    s.phase === 'OPEN_24_7'
+      ? '24/7 OPEN'
+      : s.phase === 'OPEN_24_5'
+        ? '24/5 OPEN'
+        : s.isOpen
+          ? 'OPEN'
+          : 'CLOSED';
+  return {
+    isOpen: s.isOpen,
+    statusLabel,
+    sessionHours:
+      s.tzCode === 'IST'
+        ? s.sessionHoursNative
+        : `${s.sessionHoursNative} (${s.sessionHoursIst})`,
+    timezone: s.tzCode,
+  };
 }
 
 async function getLiveUsdFxRates(): Promise<{
@@ -769,6 +720,7 @@ export async function getFallbackAsset(
 
 const BINANCE_INTERVAL_MAP: Record<ChartTimeframe, { interval: string; limit: number }> = {
   '1m': { interval: '1m', limit: 500 },
+  '3m': { interval: '3m', limit: 500 },
   '5m': { interval: '5m', limit: 500 },
   '15m': { interval: '15m', limit: 500 },
   '30m': { interval: '30m', limit: 500 },
@@ -783,7 +735,7 @@ const BINANCE_INTERVAL_MAP: Record<ChartTimeframe, { interval: string; limit: nu
 
 function formatFallbackCandleLabel(ts: number, timeframe: ChartTimeframe, marketId: MarketId): string {
   const d = new Date(ts);
-  const isIntraday = ['1m', '5m', '15m', '30m', '1h', '4h'].includes(timeframe);
+  const isIntraday = ['1m', '3m', '5m', '15m', '30m', '1h', '4h'].includes(timeframe);
   const timeZone =
     marketId === 'india' ? 'Asia/Kolkata' : marketId === 'us' ? 'America/New_York' : 'UTC';
   const locale = marketId === 'us' ? 'en-US' : 'en-IN';
@@ -1014,6 +966,7 @@ export async function getFallbackChart(
   if (marketId === 'india' || marketId === 'us' || marketId === 'forex') {
     const yCfgMap: Record<ChartTimeframe, { interval: string; range: string; pageSpanSec: number; canPage: boolean }> = {
       '1m': { interval: '1m', range: '7d', pageSpanSec: 7 * 86_400, canPage: true },
+      '3m': { interval: '2m', range: '5d', pageSpanSec: 5 * 86_400, canPage: true },
       '5m': { interval: '5m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },
       '15m': { interval: '15m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },
       '30m': { interval: '30m', range: '1mo', pageSpanSec: 28 * 86_400, canPage: true },

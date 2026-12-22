@@ -367,3 +367,80 @@ export function computeHeikinAshi<T extends OhlcBarInput>(bars: T[]): T[] {
   return out;
 }
 
+export function computeATR(
+  bars: OhlcBarInput[],
+  period = 14
+): (number | null)[] {
+  const len = bars.length;
+  const atr: (number | null)[] = new Array(len).fill(null);
+  if (period <= 0 || len < period) return atr;
+
+  const tr: number[] = new Array(len).fill(0);
+  for (let i = 0; i < len; i++) {
+    const b = bars[i];
+    if (i === 0) {
+      tr[i] = Math.max(0, b.high - b.low);
+    } else {
+      const prevClose = bars[i - 1].close;
+      tr[i] = Math.max(
+        b.high - b.low,
+        Math.abs(b.high - prevClose),
+        Math.abs(b.low - prevClose)
+      );
+    }
+  }
+
+  let seedSum = 0;
+  for (let i = 0; i < period; i++) seedSum += tr[i];
+  let curr = seedSum / period;
+  atr[period - 1] = curr;
+  for (let i = period; i < len; i++) {
+    curr = (curr * (period - 1) + tr[i]) / period;
+    atr[i] = curr;
+  }
+  return atr;
+}
+
+export interface StochasticSeries {
+  k: (number | null)[];
+  d: (number | null)[];
+}
+
+export function computeStochastic(
+  bars: OhlcBarInput[],
+  kPeriod = 14,
+  dPeriod = 3
+): StochasticSeries {
+  const len = bars.length;
+  const k: (number | null)[] = new Array(len).fill(null);
+  const d: (number | null)[] = new Array(len).fill(null);
+  if (kPeriod <= 0 || dPeriod <= 0 || len < kPeriod) return { k, d };
+
+  for (let i = kPeriod - 1; i < len; i++) {
+    let lowest = Infinity;
+    let highest = -Infinity;
+    for (let j = i - kPeriod + 1; j <= i; j++) {
+      if (bars[j].low < lowest) lowest = bars[j].low;
+      if (bars[j].high > highest) highest = bars[j].high;
+    }
+    const range = highest - lowest;
+    k[i] = range > 0 ? ((bars[i].close - lowest) / range) * 100 : 50;
+  }
+
+  for (let i = kPeriod - 1 + dPeriod - 1; i < len; i++) {
+    let sum = 0;
+    let count = 0;
+    for (let j = i - dPeriod + 1; j <= i; j++) {
+      const val = k[j];
+      if (val !== null) {
+        sum += val;
+        count++;
+      }
+    }
+    if (count === dPeriod) {
+      d[i] = sum / dPeriod;
+    }
+  }
+
+  return { k, d };
+}
