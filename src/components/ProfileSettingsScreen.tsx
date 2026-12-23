@@ -32,6 +32,7 @@ import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { apiUrl, hasConfiguredBackend } from '../lib/apiBase.ts';
 import { formatInr } from '../utils/formatters.ts';
 import type { AuthViewMode } from './AuthModal.tsx';
+import { AiSignalsSettingsCard } from './AiSignalsPanel.tsx';
 
 interface HealthStatus {
   status?: string;
@@ -728,6 +729,9 @@ export const ProfileSettingsScreen: React.FC<ProfileSettingsScreenProps> = ({ on
           </form>
         )}
       </section>
+
+      {/* AI Smart Buy & Sell Signals ON/OFF Control */}
+      <AiSignalsSettingsCard />
 
       {/* Language Settings (All 24 Languages + Instant RTL Switching) */}
       <section className="rounded-2xl border border-slate-200 bg-white overflow-hidden">

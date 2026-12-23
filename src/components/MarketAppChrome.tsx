@@ -17,6 +17,7 @@ import {
   Star,
 } from 'lucide-react';
 import { useTrading } from '../context/TradingContext.tsx';
+import { AiSignalsToggleButton } from './AiSignalsButton.tsx';
 import { MARKET_APP_THEMES } from '../markets/themes.ts';
 import type { MarketId } from '../types/market.ts';
 import { formatInr } from '../utils/formatters.ts';
@@ -162,8 +163,9 @@ export const MarketAppTopBar: React.FC<MarketAppTopBarProps> = ({
           </div>
         </div>
 
-        {/* Right: Switch App + Refresh + Demo Balance Chip */}
+        {/* Right: AI Signals ON/OFF + Switch App + Refresh + Demo Balance Chip */}
         <div className="flex items-center gap-1.5 shrink-0">
+          <AiSignalsToggleButton surface={isLight ? 'light' : 'dark'} compact />
           {onSwitchMarket && (
             <div className="relative">
               <button

@@ -5,6 +5,7 @@ import type { ChartPoint } from '../types/market.ts';
 import {
   barIndexToTimestamp,
   clampStrokeWidth,
+  computeMedianBarStepMs,
   computeTrendChannelOffsetY,
   distToSegment,
   hexToRgba,
@@ -13,6 +14,7 @@ import {
   resolveDrawingBarIndex,
   snapPriceToCandleOHLC,
   translateDrawingPoints,
+  translateDrawingPointsWithYMapper,
 } from './chartGeometry.ts';
 
 test('clampStrokeWidth bounds values to [1, 6] and defaults invalid values to 2', () => {
@@ -83,12 +85,13 @@ test('distToSegment computes exact perpendicular and endpoint distances', () => 
   assert.equal(distToSegment(-3, 4, 0, 0, 10, 0), 5);
 });
 
-test('snapPriceToCandleOHLC snaps within threshold and leaves distant prices intact', () => {
+test('snapPriceToCandleOHLC snaps within tight threshold and leaves distant prices intact', () => {
   const candles: ChartPoint[] = [
     { timestamp: 1000, label: 'T1', open: 100, high: 105, low: 98, close: 102, volume: 1000 },
   ];
 
   assert.equal(snapPriceToCandleOHLC(0, 104.7, candles), 105);
+  assert.equal(snapPriceToCandleOHLC(0, 103.5, candles), 103.5);
   assert.equal(snapPriceToCandleOHLC(0, 120, candles), 120);
 });
 
@@ -141,3 +144,91 @@ test('translateDrawingPoints shifts trend lines, channels, and zigzags smoothly 
   assert.equal(shifted[2].price - shifted[0].price, 15);
   assert.equal(shifted[0].price, 95);
 });
+
+test('barIndexToTimestamp and resolveDrawingBarIndex are exact inverses across NSE intraday overnight and weekend gaps', () => {
+  const FIVE_MIN = 5 * 60_000;
+  const candles: ChartPoint[] = [];
+  // Day 1 (Friday): 5 candles
+  const day1Start = Date.UTC(2026, 0, 2, 3, 45);
+  for (let i = 0; i < 5; i++) {
+    candles.push({
+      timestamp: day1Start + i * FIVE_MIN,
+      label: `F${i}`,
+      open: 24000,
+      high: 24020,
+      low: 23980,
+      close: 24010,
+      volume: 100,
+    });
+  }
+  // Weekend gap -> Day 2 (Monday): 5 candles
+  const day2Start = Date.UTC(2026, 0, 5, 3, 45);
+  for (let i = 0; i < 5; i++) {
+    candles.push({
+      timestamp: day2Start + i * FIVE_MIN,
+      label: `M${i}`,
+      open: 24100,
+      high: 24120,
+      low: 24080,
+      close: 24110,
+      volume: 100,
+    });
+  }
+
+  const medianStep = computeMedianBarStepMs(candles);
+  assert.equal(medianStep, FIVE_MIN);
+
+  for (const bar of [-2.5, -0.25, 0, 2.3, 4.7, 5, 7.25, 9, 12.25]) {
+    const ts = barIndexToTimestamp(bar, candles, medianStep);
+    const resolved = resolveDrawingBarIndex({ timestamp: ts, price: 24000, barIdxFallback: 0 }, candles, medianStep);
+    assert.ok(Math.abs(resolved - bar) < 1e-6, `Expected ${bar}, got ${resolved}`);
+  }
+
+  // Dragging past left edge and right edge by +1.5 bars preserves exact width (3.5 bars -> 3.5 bars)
+  const orig = [
+    { timestamp: barIndexToTimestamp(0.5, candles, medianStep), barIdxFallback: 0.5, price: 24000 },
+    { timestamp: barIndexToTimestamp(4.0, candles, medianStep), barIdxFallback: 4.0, price: 24050 },
+  ];
+  const movedLeft = translateDrawingPoints(orig, -2.0, 0, candles, medianStep);
+  const b0 = resolveDrawingBarIndex(movedLeft[0], candles, medianStep);
+  const b1 = resolveDrawingBarIndex(movedLeft[1], candles, medianStep);
+  assert.ok(Math.abs(b0 - -1.5) < 1e-6);
+  assert.ok(Math.abs(b1 - 2.0) < 1e-6);
+  assert.ok(Math.abs((b1 - b0) - 3.5) < 1e-6);
+
+  const movedRight = translateDrawingPoints(orig, 7.5, 0, candles, medianStep);
+  const r0 = resolveDrawingBarIndex(movedRight[0], candles, medianStep);
+  const r1 = resolveDrawingBarIndex(movedRight[1], candles, medianStep);
+  assert.ok(Math.abs(r0 - 8.0) < 1e-6);
+  assert.ok(Math.abs(r1 - 11.5) < 1e-6);
+  assert.ok(Math.abs((r1 - r0) - 3.5) < 1e-6);
+});
+
+test('translateDrawingPointsWithYMapper preserves exact pixel displacement and slope in log scale', () => {
+  const candles: ChartPoint[] = [
+    { timestamp: 1000, label: 'T1', open: 100, high: 120, low: 90, close: 110, volume: 100 },
+    { timestamp: 2000, label: 'T2', open: 110, high: 400, low: 105, close: 350, volume: 100 },
+  ];
+  const mapPriceToY = (v: number) => 400 - Math.log10(v) * 100;
+  const mapYToPrice = (y: number) => Math.pow(10, (400 - y) / 100);
+  const orig = [
+    { timestamp: 1000, barIdxFallback: 0, price: 100 },
+    { timestamp: 2000, barIdxFallback: 1, price: 400 },
+  ];
+  const dy = -40; // Drag up by 40 pixels
+  const shifted = translateDrawingPointsWithYMapper(
+    orig,
+    0.5,
+    (p) => mapYToPrice(mapPriceToY(p) + dy),
+    candles,
+    1000
+  );
+  const origY0 = mapPriceToY(orig[0].price);
+  const origY1 = mapPriceToY(orig[1].price);
+  const newY0 = mapPriceToY(shifted[0].price);
+  const newY1 = mapPriceToY(shifted[1].price);
+  assert.ok(Math.abs((newY0 - origY0) - dy) < 1e-6);
+  assert.ok(Math.abs((newY1 - origY1) - dy) < 1e-6);
+  assert.ok(Math.abs((newY1 - newY0) - (origY1 - origY0)) < 1e-6);
+});
+

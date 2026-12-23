@@ -69,6 +69,7 @@ import {
 } from '../markets/themes.ts';
 import { evaluateProTriggers } from '../lib/proTradingExtras.ts';
 import { getLiveMarketSession } from '../utils/marketHours.ts';
+import { AiSignalAssetCard, AiSignalInlineBadge, AiSignalsMarketPanel } from './AiSignalsPanel.tsx';
 
 interface MarketScreenProps {
   marketId: MarketId;
@@ -546,6 +547,11 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                 setTradeModalState({ asset: activeChartAsset, side: 'SELL', prefill })
               }
             />
+
+            <AiSignalAssetCard
+              asset={activeChartAsset}
+              surface={appTheme.visualMode === 'light' ? 'light' : 'dark'}
+            />
           </section>
         )}
 
@@ -707,6 +713,41 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
         />
       )}
 
+      {/* Isolated AI Smart Buy & Sell Signals for this market section (renders null & computes nothing when OFF) */}
+      <AiSignalsMarketPanel
+        title={`AI Smart Buy & Sell Signals · ${appTheme.shortBrand}`}
+        subtitle={
+          marketId === 'india'
+            ? 'NIFTY 50, SENSEX & Indian stocks · BUY, SELL & HOLD suggestions (no auto-trade)'
+            : marketId === 'us'
+              ? 'NASDAQ, S&P 500, DOW & US stocks · BUY, SELL & HOLD suggestions (no auto-trade)'
+              : 'Live BUY, SELL & HOLD suggestions from valid market data · No auto-trade'
+        }
+        marketId={marketId}
+        assets={
+          marketId === 'india'
+            ? [
+                ...(baseFeed?.indices || []).map((idx) => {
+                  const base = indexToSimulatedAsset(idx);
+                  return allAssetsMap.get(base.assetId) || base;
+                }),
+                ...assets,
+              ]
+            : marketId === 'us'
+              ? [
+                  ...usIndices.map((idx) => {
+                    const base = indexToSimulatedAsset(idx, activeFeed?.usdInrRate || 84.85);
+                    return allAssetsMap.get(base.assetId) || base;
+                  }),
+                  ...assets,
+                ]
+              : assets
+        }
+        maxItems={marketId === 'bitcoin' ? 1 : 9}
+        surface={appTheme.visualMode === 'light' ? 'light' : 'dark'}
+        onSelectAsset={onSelectAsset}
+      />
+
       {/* INDIAN MARKET INDICES: NIFTY 50, SENSEX, NIFTY 100, NIFTY 500 with Demo BUY/SELL */}
       {marketId === 'india' && baseFeed?.indices && baseFeed.indices.length > 0 && (
         <section className="space-y-3" aria-label={t('indianMarketIndices')}>
@@ -772,6 +813,9 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                           {t('updated')} <span dir="ltr">{formatQuoteTimestamp(simAsset.lastUpdated)}</span>
                         </div>
                       )}
+                      <div className="mt-2">
+                        <AiSignalInlineBadge asset={simAsset} surface="light" showLevels />
+                      </div>
                     </div>
 
                     <div className="text-end font-mono tabular-nums" dir="ltr">
@@ -938,6 +982,8 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                     </div>
                   </div>
 
+                  <AiSignalInlineBadge asset={simAsset} surface="light" showLevels />
+
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -1073,6 +1119,11 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
             liveUpdatedAt={btcAsset.lastUpdated}
             onBuy={(prefill) => setTradeModalState({ asset: btcAsset, side: 'BUY', prefill })}
             onSell={(prefill) => setTradeModalState({ asset: btcAsset, side: 'SELL', prefill })}
+          />
+
+          <AiSignalAssetCard
+            asset={btcAsset}
+            surface={appTheme.visualMode === 'light' ? 'light' : 'dark'}
           />
 
           <GrowwDeltaPanels
@@ -1254,6 +1305,11 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                   onSell={(prefill) =>
                     setTradeModalState({ asset: featuredMarketAsset, side: 'SELL', prefill })
                   }
+                />
+
+                <AiSignalAssetCard
+                  asset={featuredMarketAsset}
+                  surface={appTheme.visualMode === 'light' ? 'light' : 'dark'}
                 />
 
                 <GrowwDeltaPanels
@@ -1544,6 +1600,11 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                       {hasLiveQuote && asset.lastUpdated && (
                         <div className="text-[11px] text-slate-400 font-mono tabular-nums mt-0.5">
                           {t('updated')} <span dir="ltr">{formatQuoteTimestamp(asset.lastUpdated)}</span>
+                        </div>
+                      )}
+                      {hasLiveQuote && (
+                        <div className="mt-1.5">
+                          <AiSignalInlineBadge asset={asset} surface="light" />
                         </div>
                       )}
                     </button>

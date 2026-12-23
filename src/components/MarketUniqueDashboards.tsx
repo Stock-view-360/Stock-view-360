@@ -16,6 +16,7 @@ import {
   formatUsd,
   indexToSimulatedAsset,
 } from '../utils/formatters.ts';
+import { AiSignalInlineBadge } from './AiSignalsPanel.tsx';
 import { getFxGlobalSessions, getLiveMarketSession } from '../utils/marketHours.ts';
 
 function useLiveTickMs(): number {
@@ -122,6 +123,7 @@ export const IndiaKitePulseStrip: React.FC<{
                   </span>
                 </div>
               </button>
+              <AiSignalInlineBadge asset={sim} surface="light" />
               <div className="flex items-center gap-1.5 pt-1 border-t border-[#F1F5F9]">
                 <button
                   type="button"
@@ -227,6 +229,7 @@ export const UsWallStPulseStrip: React.FC<{
                   maximumFractionDigits: 2,
                 })}
               </div>
+              <AiSignalInlineBadge asset={sim} surface="dark" />
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -334,6 +337,8 @@ export const BitcoinVaultHero: React.FC<{
           </button>
         </div>
       </div>
+
+      <AiSignalInlineBadge asset={btc} surface="dark" showLevels />
 
       {/* 24h Range Meter */}
       <div className="space-y-1.5">
@@ -462,6 +467,7 @@ export const CryptoExchangePulseBoard: React.FC<{
                 <div className="text-sm font-extrabold font-mono tabular-nums text-white mt-0.5" dir="ltr">
                   {display}
                 </div>
+                <AiSignalInlineBadge asset={coin} surface="dark" className="mt-1" />
               </button>
               <div className="flex flex-col items-end gap-1 shrink-0">
                 <span
@@ -602,6 +608,8 @@ export const ForexMt5QuoteBoard: React.FC<{
                   {formatSignedPercent(pair.changePercent)}
                 </span>
               </button>
+
+              <AiSignalInlineBadge asset={pair} surface="dark" />
 
               <div className="grid grid-cols-2 gap-1.5" dir="ltr">
                 <button

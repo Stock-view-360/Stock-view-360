@@ -26,8 +26,10 @@ import {
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { LanguageProvider, useLanguage } from './context/LanguageContext.tsx';
 import { TradingProvider, useTrading } from './context/TradingContext.tsx';
+import { AiSignalsProvider } from './context/AiSignalsContext.tsx';
 import { AdMobProvider, useAdMob } from './context/AdMobContext.tsx';
 import { AdBannerSlot } from './components/AdBannerSlot.tsx';
+import { AiSignalsAlertBanner, AiSignalsToggleButton } from './components/AiSignalsButton.tsx';
 import { HomeDashboard, type AppScreen } from './components/HomeDashboard.tsx';
 import {
   BitcoinMarket,
@@ -253,6 +255,7 @@ const AppShell: React.FC = () => {
                 <Moon className="w-4 h-4 text-blue-600" />
               )}
             </button>
+            <AiSignalsToggleButton surface="light" compact />
             <button
               type="button"
               onClick={() => navigateTo('settings')}
@@ -544,6 +547,9 @@ const AppShell: React.FC = () => {
       </nav>
       )}
 
+      {/* Customer-controlled AI Signal Alert Banner (unmounted when OFF) */}
+      <AiSignalsAlertBanner />
+
       {/* Auto SL / TP Trigger Notification Toast */}
       {lastTriggerNotice && (
         <div className="fixed bottom-20 md:bottom-4 end-4 z-50 max-w-sm flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-600 px-3.5 py-2.5 text-xs font-semibold text-white shadow-xl">
@@ -584,9 +590,11 @@ export default function App() {
     <ErrorBoundary>
       <LanguageProvider>
         <TradingProvider>
-          <AdMobProvider>
-            <AppShell />
-          </AdMobProvider>
+          <AiSignalsProvider>
+            <AdMobProvider>
+              <AppShell />
+            </AdMobProvider>
+          </AiSignalsProvider>
         </TradingProvider>
       </LanguageProvider>
     </ErrorBoundary>

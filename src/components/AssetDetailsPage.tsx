@@ -35,6 +35,7 @@ import { ClosePositionModal } from './ClosePositionModal.tsx';
 import { EditSlTpModal } from './EditSlTpModal.tsx';
 import { MarketAppTopBar } from './MarketAppChrome.tsx';
 import { MARKET_APP_THEMES } from '../markets/themes.ts';
+import { AiSignalAssetCard } from './AiSignalsPanel.tsx';
 
 interface AssetDetailsPageProps {
   initialAsset: MarketAsset;
@@ -388,6 +389,12 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
           setTradePrefill(prefill);
           setTradeSide('SELL');
         }}
+      />
+
+      {/* Separate AI Smart Signal suggestion card (renders null & fetches nothing when OFF) */}
+      <AiSignalAssetCard
+        asset={asset}
+        surface={marketTheme.visualMode === 'light' ? 'light' : 'dark'}
       />
 
       {/* Groww Overview & SIP + Delta Futures & Depth + Practice Option Chain */}

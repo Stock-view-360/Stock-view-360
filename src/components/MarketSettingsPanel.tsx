@@ -8,6 +8,7 @@ import {
   type MarketAppPrefs,
 } from '../markets/themes.ts';
 import { formatInr } from '../utils/formatters.ts';
+import { AiSignalsSettingsCard } from './AiSignalsPanel.tsx';
 
 interface MarketSettingsPanelProps {
   marketId: MarketId;
@@ -191,6 +192,8 @@ export const MarketSettingsPanel: React.FC<MarketSettingsPanelProps> = ({
           </div>
         </div>
       </div>
+
+      <AiSignalsSettingsCard />
     </section>
   );
 };

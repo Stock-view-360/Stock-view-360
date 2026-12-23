@@ -32,6 +32,7 @@ import {
   DEMO_US_STOCKS as DEMO_US_LIST,
 } from '../data/demoMarketCatalog.ts';
 import { MARKET_APP_THEMES } from '../markets/themes.ts';
+import { AiSignalInlineBadge, AiSignalsMarketPanel } from './AiSignalsPanel.tsx';
 import type { MarketAsset, MarketId, MarketIndex } from '../types/market.ts';
 import { getLiveMarketSession } from '../utils/marketHours.ts';
 import {
@@ -366,6 +367,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
             {formatSignedPercent(asset.changePercent)}
           </span>
         </div>
+        <AiSignalInlineBadge asset={asset} surface="light" />
       </button>
     );
   };
@@ -399,6 +401,7 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
             {formatSignedPercent(idx.changePercent)}
           </span>
         </div>
+        <AiSignalInlineBadge asset={indexToSimulatedAsset(idx)} surface="light" />
       </button>
     );
   };
@@ -892,6 +895,25 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
         </div>
       </section>
 
+      {/* Isolated cross-market AI Smart Buy & Sell Signals (renders null & computes nothing when OFF) */}
+      <AiSignalsMarketPanel
+        title="AI Smart Buy & Sell Signals · All 5 Markets"
+        subtitle="NIFTY 50, SENSEX, US, Bitcoin, Crypto & Forex · Educational suggestions only (no auto-trade)"
+        assets={[
+          ...indiaIndices.map((idx) => indexToSimulatedAsset(idx)),
+          ...usIndices.map((idx) => indexToSimulatedAsset(idx)),
+          bitcoinAsset,
+          ...indiaAssets,
+          ...usAssets,
+          ...cryptoAssets,
+          ...forexAssets,
+          ...Array.from(allAssetsMap.values()),
+        ]}
+        maxItems={9}
+        surface="light"
+        onSelectAsset={onSelectAsset}
+      />
+
       {/* SECTION 1: INDIAN MARKET (ONLY NSE, BSE, NIFTY 50, SENSEX & Indian Stocks) */}
       {renderSectionShell(
         'india',
@@ -961,6 +983,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
               <span>24h L: {bitcoinAsset.dayLow ? formatUsd(bitcoinAsset.dayLow) : '—'}</span>
               <span>Vol: {bitcoinAsset.volumeLabel || '—'}</span>
               <span>MCap: {bitcoinAsset.marketCapLabel || '—'}</span>
+            </div>
+            <div className="pt-1">
+              <AiSignalInlineBadge asset={bitcoinAsset} surface="light" showLevels />
             </div>
           </div>
 

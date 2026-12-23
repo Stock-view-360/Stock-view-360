@@ -33,12 +33,37 @@ export function saveChartDrawings(
 }
 
 /**
+ * Computes the median positive timestamp delta between adjacent candles, ignoring
+ * overnight/weekend gaps that distort average step on NSE/US intraday charts.
+ */
+export function computeMedianBarStepMs(
+  points: ChartPoint[],
+  fallbackStepMs = 60_000
+): number {
+  const N = points.length;
+  const safeFallback =
+    Number.isFinite(fallbackStepMs) && fallbackStepMs > 0 ? fallbackStepMs : 60_000;
+  if (N < 2) return safeFallback;
+  const start = Math.max(1, N - 24);
+  const deltas: number[] = [];
+  for (let i = start; i < N; i++) {
+    const d = points[i].timestamp - points[i - 1].timestamp;
+    if (Number.isFinite(d) && d > 0) deltas.push(d);
+  }
+  if (deltas.length === 0) return safeFallback;
+  deltas.sort((a, b) => a - b);
+  const median = deltas[Math.floor(deltas.length / 2)];
+  return Number.isFinite(median) && median > 0 ? median : safeFallback;
+}
+
+/**
  * Resolves a drawing point's fractional bar index against the active candle array
  * by nearest timestamp, falling back gracefully when viewing another timeframe.
  */
 export function resolveDrawingBarIndex(
   pt: ChartDrawingPoint,
-  points: ChartPoint[]
+  points: ChartPoint[],
+  fallbackStepMs?: number
 ): number {
   const N = points.length;
   if (N === 0) return 0;
@@ -46,14 +71,18 @@ export function resolveDrawingBarIndex(
     return Math.max(0, Math.min(N - 1, pt.barIdxFallback));
   }
   if (pt.timestamp <= points[0].timestamp) {
-    const avgStep =
-      N > 1 ? Math.max(1, (points[N - 1].timestamp - points[0].timestamp) / (N - 1)) : 60_000;
-    return (pt.timestamp - points[0].timestamp) / avgStep;
+    const step =
+      typeof fallbackStepMs === 'number' && Number.isFinite(fallbackStepMs) && fallbackStepMs > 0
+        ? fallbackStepMs
+        : computeMedianBarStepMs(points);
+    return (pt.timestamp - points[0].timestamp) / step;
   }
   if (pt.timestamp >= points[N - 1].timestamp) {
-    const avgStep =
-      N > 1 ? Math.max(1, (points[N - 1].timestamp - points[0].timestamp) / (N - 1)) : 60_000;
-    return N - 1 + (pt.timestamp - points[N - 1].timestamp) / avgStep;
+    const step =
+      typeof fallbackStepMs === 'number' && Number.isFinite(fallbackStepMs) && fallbackStepMs > 0
+        ? fallbackStepMs
+        : computeMedianBarStepMs(points);
+    return N - 1 + (pt.timestamp - points[N - 1].timestamp) / step;
   }
 
   // Binary search bracket
@@ -77,7 +106,7 @@ export function snapPriceToCandleOHLC(
   barIdx: number,
   rawPrice: number,
   points: ChartPoint[],
-  maxSnapPct = 0.018
+  maxSnapPct = 0.004
 ): number {
   const idx = Math.max(0, Math.min(points.length - 1, Math.round(barIdx)));
   const candle = points[idx];
@@ -186,11 +215,14 @@ export function computeTrendChannelOffsetY(
 export function barIndexToTimestamp(
   barIdx: number,
   points: ChartPoint[],
-  fallbackStepMs = 60_000
+  fallbackStepMs?: number
 ): number {
   const N = points.length;
   if (N === 0) return Date.now();
-  const safeStep = Number.isFinite(fallbackStepMs) && fallbackStepMs > 0 ? fallbackStepMs : 60_000;
+  const safeStep =
+    typeof fallbackStepMs === 'number' && Number.isFinite(fallbackStepMs) && fallbackStepMs > 0
+      ? fallbackStepMs
+      : computeMedianBarStepMs(points);
   if (barIdx <= 0) {
     return points[0].timestamp + barIdx * safeStep;
   }
@@ -214,10 +246,14 @@ export function moveDrawingPointAt(
   targetBar: number,
   targetPrice: number,
   points: ChartPoint[],
-  fallbackStepMs = 60_000
+  fallbackStepMs?: number
 ): ChartDrawingPoint[] {
+  const safeStep =
+    typeof fallbackStepMs === 'number' && Number.isFinite(fallbackStepMs) && fallbackStepMs > 0
+      ? fallbackStepMs
+      : computeMedianBarStepMs(points);
   const safePrice = Math.max(0.000001, targetPrice);
-  const nextTs = barIndexToTimestamp(targetBar, points, fallbackStepMs);
+  const nextTs = barIndexToTimestamp(targetBar, points, safeStep);
   return origPoints.map((pt, idx) =>
     idx === pointIdx
       ? {
@@ -238,15 +274,46 @@ export function translateDrawingPoints(
   dBar: number,
   dPrice: number,
   points: ChartPoint[],
-  fallbackStepMs = 60_000
+  fallbackStepMs?: number
 ): ChartDrawingPoint[] {
+  const safeStep =
+    typeof fallbackStepMs === 'number' && Number.isFinite(fallbackStepMs) && fallbackStepMs > 0
+      ? fallbackStepMs
+      : computeMedianBarStepMs(points);
   return origPoints.map((pt) => {
-    const origBar = resolveDrawingBarIndex(pt, points);
+    const origBar = resolveDrawingBarIndex(pt, points, safeStep);
     const nextBar = origBar + dBar;
     return {
-      timestamp: barIndexToTimestamp(nextBar, points, fallbackStepMs),
+      timestamp: barIndexToTimestamp(nextBar, points, safeStep),
       barIdxFallback: nextBar,
       price: Math.max(0.000001, pt.price + dPrice),
+    };
+  });
+}
+
+/**
+ * Translates every point in a drawing by fractional bar delta (dBar) and an exact Y-space price mapper
+ * (shiftPriceFn), guaranteeing 1:1 finger tracking in both Linear and Logarithmic price scales.
+ */
+export function translateDrawingPointsWithYMapper(
+  origPoints: ChartDrawingPoint[],
+  dBar: number,
+  shiftPriceFn: (origPrice: number) => number,
+  points: ChartPoint[],
+  fallbackStepMs?: number
+): ChartDrawingPoint[] {
+  const safeStep =
+    typeof fallbackStepMs === 'number' && Number.isFinite(fallbackStepMs) && fallbackStepMs > 0
+      ? fallbackStepMs
+      : computeMedianBarStepMs(points);
+  return origPoints.map((pt) => {
+    const origBar = resolveDrawingBarIndex(pt, points, safeStep);
+    const nextBar = origBar + dBar;
+    const mappedPrice = shiftPriceFn(pt.price);
+    return {
+      timestamp: barIndexToTimestamp(nextBar, points, safeStep),
+      barIdxFallback: nextBar,
+      price: Number.isFinite(mappedPrice) ? Math.max(0.000001, mappedPrice) : pt.price,
     };
   });
 }

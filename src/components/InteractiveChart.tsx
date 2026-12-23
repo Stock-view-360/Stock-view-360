@@ -96,7 +96,9 @@ import {
   getDataFreshnessInfo,
 } from '../utils/indicators.ts';
 import {
+  barIndexToTimestamp,
   clampStrokeWidth,
+  computeMedianBarStepMs,
   computeTrendChannelOffsetY,
   distToSegment,
   formatChartPriceInput,
@@ -107,7 +109,7 @@ import {
   resolveDrawingBarIndex,
   saveChartDrawings,
   snapPriceToCandleOHLC,
-  translateDrawingPoints,
+  translateDrawingPointsWithYMapper,
 } from '../utils/chartGeometry.ts';
 import { ClosePositionModal } from './ClosePositionModal.tsx';
 
@@ -221,22 +223,52 @@ function getMinPanBars(zoomBars: number): number {
   return -Math.max(24, Math.round(zoomBars * 0.85));
 }
 
-function estimateBarStepMs(pts: ChartPoint[], timeframe: ChartTimeframe): number {
-  const N = pts.length;
-  if (N >= 2) {
-    const start = Math.max(1, N - 12);
-    const deltas: number[] = [];
-    for (let i = start; i < N; i++) {
-      const d = pts[i].timestamp - pts[i - 1].timestamp;
-      if (Number.isFinite(d) && d > 0) deltas.push(d);
-    }
-    if (deltas.length > 0) {
-      deltas.sort((a, b) => a - b);
-      const median = deltas[Math.floor(deltas.length / 2)];
-      if (median > 0) return median;
-    }
+function isChannelTool(tool: DrawingToolType): tool is 'channel' | 'trendchannel' {
+  return tool === 'channel' || tool === 'trendchannel';
+}
+
+function isMultiPointTool(tool: DrawingToolType): tool is 'zigzag' | 'channel' | 'trendchannel' {
+  return tool === 'zigzag' || tool === 'channel' || tool === 'trendchannel';
+}
+
+function isTwoPointTool(tool: DrawingToolType): tool is Exclude<DrawingToolType, 'cursor'> {
+  return (
+    tool !== 'cursor' &&
+    tool !== 'pricemarker' &&
+    !isMultiPointTool(tool) &&
+    tool !== 'hline' &&
+    tool !== 'vline' &&
+    tool !== 'text' &&
+    tool !== 'brush'
+  );
+}
+
+function isPointInChannelBand(
+  px: number,
+  py: number,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  offsetPx: number,
+  padPx = 10
+): boolean {
+  const minX = Math.min(x1, x2) - padPx;
+  const maxX = Math.max(x1, x2) + padPx;
+  if (px < minX || px > maxX) return false;
+  if (Math.abs(x2 - x1) < 1) {
+    const minY = Math.min(y1, y2, y1 + offsetPx, y2 + offsetPx) - padPx;
+    const maxY = Math.max(y1, y2, y1 + offsetPx, y2 + offsetPx) + padPx;
+    return py >= minY && py <= maxY;
   }
-  return DEFAULT_TF_MS[timeframe] || 60_000;
+  const t = clamp((px - x1) / (x2 - x1), 0, 1);
+  const baseAtX = y1 + t * (y2 - y1);
+  const railAtX = baseAtX + offsetPx;
+  return py >= Math.min(baseAtX, railAtX) - padPx && py <= Math.max(baseAtX, railAtX) + padPx;
+}
+
+function estimateBarStepMs(pts: ChartPoint[], timeframe: ChartTimeframe): number {
+  return computeMedianBarStepMs(pts, DEFAULT_TF_MS[timeframe] || 60_000);
 }
 
 function formatProjectedTimeLabel(
@@ -374,7 +406,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   const [autoScaleY, setAutoScaleY] = useState(true);
   const [logScale, setLogScale] = useState(false);
   const [crosshairLocked, setCrosshairLocked] = useState(false);
-  const [magnetEnabled, setMagnetEnabled] = useState(true);
+  const [magnetEnabled, setMagnetEnabled] = useState(false);
 
   // Drawing Tools state (persisted per symbol) + Undo / Redo Stacks + Explicit Price Marker Tool
   const [activeTool, setActiveTool] = useState<DrawingToolType>('cursor');
@@ -390,6 +422,99 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   const [selectedPointIdx, setSelectedPointIdx] = useState<number | null>(null);
   const [pendingDrawPt, setPendingDrawPt] = useState<ChartDrawingPoint | null>(null);
   const [multiDrawPts, setMultiDrawPts] = useState<ChartDrawingPoint[]>([]);
+
+  // 60fps imperative refs for zero-lag drawing drag & press-and-drag creation (no React re-render per frame)
+  const drawingsRef = useRef<ChartDrawing[]>(drawings);
+  const undoStackRef = useRef<ChartDrawing[][]>([]);
+  const redoStackRef = useRef<ChartDrawing[][]>([]);
+  const selectedDrawingIdRef = useRef<string | null>(null);
+  const selectedPointIdxRef = useRef<number | null>(null);
+  const pendingDrawPtRef = useRef<ChartDrawingPoint | null>(null);
+  const multiDrawPtsRef = useRef<ChartDrawingPoint[]>([]);
+  const liveMultiPreviewRef = useRef<ChartDrawingPoint | null>(null);
+  const activeToolRef = useRef<DrawingToolType>('cursor');
+  const priceMarkerModeRef = useRef<boolean>(false);
+  const setActiveToolSync = useCallback((tool: DrawingToolType) => {
+    activeToolRef.current = tool;
+    setActiveTool(tool);
+  }, []);
+  const setPriceMarkerModeSync = useCallback((active: boolean) => {
+    priceMarkerModeRef.current = active;
+    setPriceMarkerMode(active);
+  }, []);
+  const loadedAssetKeyRef = useRef<string>(`${marketId}:${symbol.toUpperCase()}`);
+  const [confirmClearDrawings, setConfirmClearDrawings] = useState(false);
+  const confirmClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const triggerClearAllDrawings = useCallback(() => {
+    if (!confirmClearDrawings) {
+      setConfirmClearDrawings(true);
+      if (confirmClearTimerRef.current) clearTimeout(confirmClearTimerRef.current);
+      confirmClearTimerRef.current = setTimeout(() => {
+        setConfirmClearDrawings(false);
+      }, 3500);
+      return;
+    }
+    if (confirmClearTimerRef.current) {
+      clearTimeout(confirmClearTimerRef.current);
+      confirmClearTimerRef.current = null;
+    }
+    setConfirmClearDrawings(false);
+    const prev = drawingsRef.current;
+    if (prev.length === 0) return;
+    const nextUndo = [...undoStackRef.current.slice(-29), prev];
+    drawingsRef.current = [];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = [];
+    pendingDrawPtRef.current = null;
+    multiDrawPtsRef.current = [];
+    liveMultiPreviewRef.current = null;
+    liveCreateRef.current = null;
+    liveBrushRef.current = null;
+    selectedDrawingIdRef.current = null;
+    selectedPointIdxRef.current = null;
+    setUndoStack(nextUndo);
+    setRedoStack([]);
+    setDrawings([]);
+    setSelectedDrawingId(null);
+    setSelectedPointIdx(null);
+    setPendingDrawPt(null);
+    setMultiDrawPts([]);
+    saveChartDrawings(marketId, symbol, []);
+  }, [confirmClearDrawings, marketId, symbol]);
+  useEffect(() => {
+    return () => {
+      if (confirmClearTimerRef.current) clearTimeout(confirmClearTimerRef.current);
+    };
+  }, []);
+  drawingsRef.current = drawings;
+  undoStackRef.current = undoStack;
+  redoStackRef.current = redoStack;
+  selectedDrawingIdRef.current = selectedDrawingId;
+  selectedPointIdxRef.current = selectedPointIdx;
+  pendingDrawPtRef.current = pendingDrawPt;
+  const setMultiDrawPtsSync = useCallback((next: ChartDrawingPoint[]) => {
+    multiDrawPtsRef.current = next;
+    setMultiDrawPts(next);
+  }, []);
+  const liveDragRef = useRef<{
+    id: string;
+    points: ChartDrawingPoint[];
+    origSnapshot: ChartDrawing[];
+    undoPushed: boolean;
+    moved: boolean;
+  } | null>(null);
+  const liveCreateRef = useRef<{
+    tool: DrawingToolType;
+    startPt: ChartDrawingPoint;
+    endPt: ChartDrawingPoint;
+    moved: boolean;
+  } | null>(null);
+  const liveBrushRef = useRef<{
+    id: string;
+    points: ChartDrawingPoint[];
+    origSnapshot: ChartDrawing[];
+    moved: boolean;
+  } | null>(null);
   const [textModal, setTextModal] = useState<{
     mode: 'create' | 'edit';
     point?: ChartDrawingPoint;
@@ -442,7 +567,27 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
   // Load persisted drawings & chart layout when asset changes
   useEffect(() => {
-    setDrawings(loadChartDrawings(marketId, symbol));
+    liveDragRef.current = null;
+    liveCreateRef.current = null;
+    liveBrushRef.current = null;
+    const loaded = loadChartDrawings(marketId, symbol);
+    loadedAssetKeyRef.current = `${marketId}:${symbol.toUpperCase()}`;
+    setConfirmClearDrawings(false);
+    if (confirmClearTimerRef.current) {
+      clearTimeout(confirmClearTimerRef.current);
+      confirmClearTimerRef.current = null;
+    }
+    drawingsRef.current = loaded;
+    undoStackRef.current = [];
+    redoStackRef.current = [];
+    selectedDrawingIdRef.current = null;
+    selectedPointIdxRef.current = null;
+    pendingDrawPtRef.current = null;
+    multiDrawPtsRef.current = [];
+    liveMultiPreviewRef.current = null;
+    activeToolRef.current = 'cursor';
+    priceMarkerModeRef.current = false;
+    setDrawings(loaded);
     setUndoStack([]);
     setRedoStack([]);
     setSelectedDrawingId(null);
@@ -506,53 +651,85 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   }, [marketId, indicatorConfig]);
 
   useEffect(() => {
+    // Prevent stale drawings from a previous symbol from overwriting the newly selected asset's storage
+    if (loadedAssetKeyRef.current !== `${marketId}:${symbol.toUpperCase()}`) return;
     saveChartDrawings(marketId, symbol, drawings);
   }, [marketId, symbol, drawings]);
 
   const applyDrawingsMutation = useCallback(
     (updater: (prev: ChartDrawing[]) => ChartDrawing[]) => {
-      setDrawings((prev) => {
-        const next = updater(prev);
-        if (next !== prev) {
-          setUndoStack((u) => [...u.slice(-29), prev]);
-          setRedoStack([]);
-        }
-        return next;
-      });
+      liveDragRef.current = null;
+      liveCreateRef.current = null;
+      liveBrushRef.current = null;
+      const prev = drawingsRef.current;
+      const next = updater(prev);
+      if (next !== prev) {
+        const nextUndo = [...undoStackRef.current.slice(-29), prev];
+        drawingsRef.current = next;
+        undoStackRef.current = nextUndo;
+        redoStackRef.current = [];
+        setUndoStack(nextUndo);
+        setRedoStack([]);
+        setDrawings(next);
+        saveChartDrawings(marketId, symbol, next);
+      }
     },
-    []
+    [marketId, symbol]
   );
 
   const pushUndoSnapshot = useCallback((snapshot: ChartDrawing[]) => {
-    setUndoStack((u) => [...u.slice(-29), snapshot]);
+    const nextUndo = [...undoStackRef.current.slice(-29), snapshot];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = [];
+    setUndoStack(nextUndo);
     setRedoStack([]);
   }, []);
 
   const handleUndoDrawing = useCallback(() => {
-    setUndoStack((u) => {
-      if (u.length === 0) return u;
-      const previous = u[u.length - 1];
-      setDrawings((curr) => {
-        setRedoStack((r) => [...r.slice(-29), curr]);
-        return previous;
-      });
-      setSelectedDrawingId(null);
-      return u.slice(0, -1);
-    });
-  }, []);
+    liveDragRef.current = null;
+    liveCreateRef.current = null;
+    liveBrushRef.current = null;
+    const u = undoStackRef.current;
+    if (u.length === 0) return;
+    const previous = u[u.length - 1];
+    const curr = drawingsRef.current;
+    const nextUndo = u.slice(0, -1);
+    const nextRedo = [...redoStackRef.current.slice(-29), curr];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    drawingsRef.current = previous;
+    selectedDrawingIdRef.current = null;
+    selectedPointIdxRef.current = null;
+    setUndoStack(nextUndo);
+    setRedoStack(nextRedo);
+    setDrawings(previous);
+    setSelectedDrawingId(null);
+    setSelectedPointIdx(null);
+    saveChartDrawings(marketId, symbol, previous);
+  }, [marketId, symbol]);
 
   const handleRedoDrawing = useCallback(() => {
-    setRedoStack((r) => {
-      if (r.length === 0) return r;
-      const next = r[r.length - 1];
-      setDrawings((curr) => {
-        setUndoStack((u) => [...u.slice(-29), curr]);
-        return next;
-      });
-      setSelectedDrawingId(null);
-      return r.slice(0, -1);
-    });
-  }, []);
+    liveDragRef.current = null;
+    liveCreateRef.current = null;
+    liveBrushRef.current = null;
+    const r = redoStackRef.current;
+    if (r.length === 0) return;
+    const next = r[r.length - 1];
+    const curr = drawingsRef.current;
+    const nextRedo = r.slice(0, -1);
+    const nextUndo = [...undoStackRef.current.slice(-29), curr];
+    undoStackRef.current = nextUndo;
+    redoStackRef.current = nextRedo;
+    drawingsRef.current = next;
+    selectedDrawingIdRef.current = null;
+    selectedPointIdxRef.current = null;
+    setRedoStack(nextRedo);
+    setUndoStack(nextUndo);
+    setDrawings(next);
+    setSelectedDrawingId(null);
+    setSelectedPointIdx(null);
+    saveChartDrawings(marketId, symbol, next);
+  }, [marketId, symbol]);
 
   const handleSaveLayout = useCallback(() => {
     try {
@@ -693,6 +870,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     panBars: number;
     hoverIdx: number | null;
     hoverRawBarIdx: number | null;
+    hoverExactBarIdx: number | null;
     hoverY: number | null;
     wheelHintActive: boolean;
     autoScaleY: boolean;
@@ -706,6 +884,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     panBars: -getDefaultRightOffset(compact ? 60 : 88),
     hoverIdx: null,
     hoverRawBarIdx: null,
+    hoverExactBarIdx: null,
     hoverY: null,
     wheelHintActive: false,
     autoScaleY: true,
@@ -769,19 +948,22 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           setShowStyleMenu(false);
           return;
         }
-        if (pendingDrawPt || multiDrawPts.length > 0) {
-          setPendingDrawPt(null);
-          setMultiDrawPts([]);
+        if (
+          activeToolRef.current === 'zigzag' &&
+          multiDrawPtsRef.current.length >= 2
+        ) {
+          actionsRef.current.finishZigzagDrawing();
           return;
         }
-        if (activeTool !== 'cursor' || priceMarkerMode) {
-          setActiveTool('cursor');
-          setPriceMarkerMode(false);
-          if (!crosshairLocked) {
-            viewRef.current.hoverIdx = null;
-            viewRef.current.hoverRawBarIdx = null;
-            viewRef.current.hoverY = null;
-          }
+        if (
+          isChannelTool(activeToolRef.current) &&
+          multiDrawPtsRef.current.length >= 2
+        ) {
+          actionsRef.current.finishChannelDrawing();
+          return;
+        }
+        if (activeToolRef.current !== 'cursor' || priceMarkerModeRef.current) {
+          actionsRef.current.exitDrawingModeSync();
           return;
         }
         if (isFullscreen) {
@@ -1369,7 +1551,11 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       const slMult = side === 'BUY' ? 0.985 : 1.015;
       const tpMult = side === 'BUY' ? 1.03 : 0.97;
 
+      activeToolRef.current = 'cursor';
+      priceMarkerModeRef.current = false;
+      pendingDrawPtRef.current = null;
       setActiveTool('cursor');
+      setPriceMarkerMode(false);
       setPendingDrawPt(null);
       setDraftOrder((prev) => ({
         ...prev,
@@ -2020,9 +2206,12 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       }
     }
 
-    // Technical Analysis Drawings Rendering
+    // Technical Analysis Drawings Rendering (always reads authoritative synchronous refs so drags never flicker)
+    const activeSelId = selectedDrawingIdRef.current;
+    const activeSelPtIdx = selectedPointIdxRef.current;
+    const rBarDraw = (pt: ChartDrawingPoint) => resolveDrawingBarIndex(pt, rawPts, barStepMs);
     const renderDrawing = (dr: ChartDrawing, isPreview = false) => {
-      const isSelected = dr.id === p.selectedDrawingId;
+      const isSelected = dr.id === activeSelId;
       const baseStroke = clampStrokeWidth(dr.strokeWidth);
       ctx.save();
       ctx.strokeStyle = dr.color;
@@ -2030,7 +2219,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       if (isPreview) ctx.setLineDash([4, 3]);
 
       if (dr.tool === 'pricemarker' && dr.points[0]) {
-        const mx = getBarX(resolveDrawingBarIndex(dr.points[0], rawPts));
+        const mx = getBarX(rBarDraw(dr.points[0]));
         const my = getPriceY(dr.points[0].price);
         ctx.save();
         ctx.setLineDash([5, 4]);
@@ -2086,7 +2275,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           ctx.fillText(lbl, plotRight - tw / 2 - 4, y + 0.5);
         }
       } else if (dr.tool === 'vline' && dr.points[0]) {
-        const x = getBarX(resolveDrawingBarIndex(dr.points[0], rawPts));
+        const x = getBarX(rBarDraw(dr.points[0]));
         ctx.beginPath();
         ctx.moveTo(x, p.paneRects.main.top);
         ctx.lineTo(x, p.paneRects.main.bottom);
@@ -2096,7 +2285,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         ctx.lineCap = 'round';
         ctx.beginPath();
         dr.points.forEach((pt, idx) => {
-          const zx = getBarX(resolveDrawingBarIndex(pt, rawPts));
+          const zx = getBarX(rBarDraw(pt));
           const zy = getPriceY(pt.price);
           if (idx === 0) ctx.moveTo(zx, zy);
           else ctx.lineTo(zx, zy);
@@ -2105,9 +2294,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         if (isSelected && !isPreview) {
           ctx.font = '700 9px "JetBrains Mono", ui-monospace, monospace';
           dr.points.forEach((pt, idx) => {
-            const zx = getBarX(resolveDrawingBarIndex(pt, rawPts));
+            const zx = getBarX(rBarDraw(pt));
             const zy = getPriceY(pt.price);
-            ctx.fillStyle = idx === p.selectedPointIdx ? '#F59E0B' : dr.color;
+            ctx.fillStyle = idx === activeSelPtIdx ? '#F59E0B' : dr.color;
             ctx.beginPath();
             ctx.arc(zx, zy - 12, 7, 0, Math.PI * 2);
             ctx.fill();
@@ -2119,22 +2308,33 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         }
       } else if (dr.tool === 'trendline' || dr.tool === 'ray' || dr.tool === 'extline') {
         if (dr.points.length >= 2) {
-          const b1 = resolveDrawingBarIndex(dr.points[0], rawPts);
-          const b2 = resolveDrawingBarIndex(dr.points[1], rawPts);
+          const b1 = rBarDraw(dr.points[0]);
+          const b2 = rBarDraw(dr.points[1]);
           const x1 = getBarX(b1);
           const y1 = getPriceY(dr.points[0].price);
           const x2 = getBarX(b2);
           const y2 = getPriceY(dr.points[1].price);
           ctx.beginPath();
-          if (dr.tool === 'extline' && Math.abs(x2 - x1) > 1) {
-            const slope = (y2 - y1) / (x2 - x1);
-            ctx.moveTo(p.padLeft, y1 + slope * (p.padLeft - x1));
-            ctx.lineTo(plotRight, y1 + slope * (plotRight - x1));
-          } else if (dr.tool === 'ray' && Math.abs(x2 - x1) > 1) {
-            const slope = (y2 - y1) / (x2 - x1);
-            const farX = x2 >= x1 ? plotRight : p.padLeft;
-            ctx.moveTo(x1, y1);
-            ctx.lineTo(farX, y1 + slope * (farX - x1));
+          if (dr.tool === 'extline') {
+            if (Math.abs(x2 - x1) > 1) {
+              const slope = (y2 - y1) / (x2 - x1);
+              ctx.moveTo(p.padLeft, y1 + slope * (p.padLeft - x1));
+              ctx.lineTo(plotRight, y1 + slope * (plotRight - x1));
+            } else {
+              ctx.moveTo(x1, p.paneRects.main.top);
+              ctx.lineTo(x1, p.paneRects.main.bottom);
+            }
+          } else if (dr.tool === 'ray') {
+            if (Math.abs(x2 - x1) > 1) {
+              const slope = (y2 - y1) / (x2 - x1);
+              const farX = x2 >= x1 ? plotRight : p.padLeft;
+              ctx.moveTo(x1, y1);
+              ctx.lineTo(farX, y1 + slope * (farX - x1));
+            } else {
+              const farY = y2 >= y1 ? p.paneRects.main.bottom : p.paneRects.main.top;
+              ctx.moveTo(x1, y1);
+              ctx.lineTo(x1, farY);
+            }
           } else {
             ctx.moveTo(x1, y1);
             ctx.lineTo(x2, y2);
@@ -2142,9 +2342,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           ctx.stroke();
         }
       } else if (dr.tool === 'arrow' && dr.points.length >= 2) {
-        const x1 = getBarX(resolveDrawingBarIndex(dr.points[0], rawPts));
+        const x1 = getBarX(rBarDraw(dr.points[0]));
         const y1 = getPriceY(dr.points[0].price);
-        const x2 = getBarX(resolveDrawingBarIndex(dr.points[1], rawPts));
+        const x2 = getBarX(rBarDraw(dr.points[1]));
         const y2 = getPriceY(dr.points[1].price);
         ctx.beginPath();
         ctx.moveTo(x1, y1);
@@ -2160,18 +2360,18 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         ctx.fillStyle = dr.color;
         ctx.fill();
       } else if ((dr.tool === 'channel' || dr.tool === 'trendchannel') && dr.points.length >= 2) {
-        const x1 = getBarX(resolveDrawingBarIndex(dr.points[0], rawPts));
+        const x1 = getBarX(rBarDraw(dr.points[0]));
         const y1 = getPriceY(dr.points[0].price);
-        const x2 = getBarX(resolveDrawingBarIndex(dr.points[1], rawPts));
+        const x2 = getBarX(rBarDraw(dr.points[1]));
         const y2 = getPriceY(dr.points[1].price);
         const offsetPx =
-          dr.tool === 'trendchannel' && dr.points.length >= 3
+          dr.points.length >= 3
             ? computeTrendChannelOffsetY(
                 x1,
                 y1,
                 x2,
                 y2,
-                getBarX(resolveDrawingBarIndex(dr.points[2], rawPts)),
+                getBarX(rBarDraw(dr.points[2])),
                 getPriceY(dr.points[2].price)
               )
             : -38;
@@ -2195,9 +2395,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         ctx.lineTo(x2, y2 + offsetPx / 2);
         ctx.stroke();
       } else if (dr.tool === 'circle' && dr.points.length >= 2) {
-        const x1 = getBarX(resolveDrawingBarIndex(dr.points[0], rawPts));
+        const x1 = getBarX(rBarDraw(dr.points[0]));
         const y1 = getPriceY(dr.points[0].price);
-        const x2 = getBarX(resolveDrawingBarIndex(dr.points[1], rawPts));
+        const x2 = getBarX(rBarDraw(dr.points[1]));
         const y2 = getPriceY(dr.points[1].price);
         const cx = (x1 + x2) / 2;
         const cy = (y1 + y2) / 2;
@@ -2214,14 +2414,14 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         ctx.lineCap = 'round';
         ctx.beginPath();
         dr.points.forEach((pt, idx) => {
-          const bx = getBarX(resolveDrawingBarIndex(pt, rawPts));
+          const bx = getBarX(rBarDraw(pt));
           const by = getPriceY(pt.price);
           if (idx === 0) ctx.moveTo(bx, by);
           else ctx.lineTo(bx, by);
         });
         ctx.stroke();
       } else if (dr.tool === 'text' && dr.points[0]) {
-        const tx = getBarX(resolveDrawingBarIndex(dr.points[0], rawPts));
+        const tx = getBarX(rBarDraw(dr.points[0]));
         const ty = getPriceY(dr.points[0].price);
         const label = dr.text?.trim() || 'Note';
         ctx.font = '700 11px system-ui, -apple-system, sans-serif';
@@ -2238,9 +2438,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         ctx.textBaseline = 'middle';
         ctx.fillText(label, tx, ty + 0.5);
       } else if (dr.tool === 'rect' && dr.points.length >= 2) {
-        const x1 = getBarX(resolveDrawingBarIndex(dr.points[0], rawPts));
+        const x1 = getBarX(rBarDraw(dr.points[0]));
         const y1 = getPriceY(dr.points[0].price);
-        const x2 = getBarX(resolveDrawingBarIndex(dr.points[1], rawPts));
+        const x2 = getBarX(rBarDraw(dr.points[1]));
         const y2 = getPriceY(dr.points[1].price);
         const rx = Math.min(x1, x2);
         const ry = Math.min(y1, y2);
@@ -2253,8 +2453,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         const p1 = dr.points[0].price;
         const p2 = dr.points[1].price;
         const xStart = Math.min(
-          getBarX(resolveDrawingBarIndex(dr.points[0], rawPts)),
-          getBarX(resolveDrawingBarIndex(dr.points[1], rawPts))
+          getBarX(rBarDraw(dr.points[0])),
+          getBarX(rBarDraw(dr.points[1]))
         );
         const xEnd = plotRight;
         const levels = dr.tool === 'fibext' ? FIB_EXT_LEVELS : FIB_LEVELS;
@@ -2280,8 +2480,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           );
         }
       } else if (dr.tool === 'daterange' && dr.points.length >= 2) {
-        const b1 = resolveDrawingBarIndex(dr.points[0], rawPts);
-        const b2 = resolveDrawingBarIndex(dr.points[1], rawPts);
+        const b1 = rBarDraw(dr.points[0]);
+        const b2 = rBarDraw(dr.points[1]);
         const x1 = getBarX(b1);
         const x2 = getBarX(b2);
         const minX = Math.min(x1, x2);
@@ -2308,8 +2508,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         ctx.fillText(info, bx + tw / 2, by + 9);
       } else if ((dr.tool === 'longpos' || dr.tool === 'shortpos') && dr.points.length >= 2) {
         const isLong = dr.tool === 'longpos';
-        const x1 = getBarX(resolveDrawingBarIndex(dr.points[0], rawPts));
-        const x2 = getBarX(resolveDrawingBarIndex(dr.points[1], rawPts));
+        const x1 = getBarX(rBarDraw(dr.points[0]));
+        const x2 = getBarX(rBarDraw(dr.points[1]));
         const leftX = Math.min(x1, x2);
         const boxW = Math.max(48, Math.abs(x2 - x1));
         const entry = dr.points[0].price;
@@ -2347,8 +2547,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         ctx.fillStyle = '#FFFFFF';
         ctx.fillText(tagText, bx + 5, yEntry + 0.5);
       } else if (dr.tool === 'measure' && dr.points.length >= 2) {
-        const b1 = resolveDrawingBarIndex(dr.points[0], rawPts);
-        const b2 = resolveDrawingBarIndex(dr.points[1], rawPts);
+        const b1 = rBarDraw(dr.points[0]);
+        const b2 = rBarDraw(dr.points[1]);
         const x1 = getBarX(b1);
         const y1 = getPriceY(dr.points[0].price);
         const x2 = getBarX(b2);
@@ -2387,7 +2587,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         if (dr.tool === 'zigzag' && dr.points.length >= 2) {
           ctx.beginPath();
           dr.points.forEach((pt, idx) => {
-            const zx = getBarX(resolveDrawingBarIndex(pt, rawPts));
+            const zx = getBarX(rBarDraw(pt));
             const zy = getPriceY(pt.price);
             if (idx === 0) ctx.moveTo(zx, zy);
             else ctx.lineTo(zx, zy);
@@ -2395,22 +2595,22 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           ctx.stroke();
         } else if ((dr.tool === 'trendline' || dr.tool === 'arrow') && dr.points.length >= 2) {
           ctx.beginPath();
-          ctx.moveTo(getBarX(resolveDrawingBarIndex(dr.points[0], rawPts)), getPriceY(dr.points[0].price));
-          ctx.lineTo(getBarX(resolveDrawingBarIndex(dr.points[1], rawPts)), getPriceY(dr.points[1].price));
+          ctx.moveTo(getBarX(rBarDraw(dr.points[0])), getPriceY(dr.points[0].price));
+          ctx.lineTo(getBarX(rBarDraw(dr.points[1])), getPriceY(dr.points[1].price));
           ctx.stroke();
         } else if ((dr.tool === 'channel' || dr.tool === 'trendchannel') && dr.points.length >= 2) {
-          const cx1 = getBarX(resolveDrawingBarIndex(dr.points[0], rawPts));
+          const cx1 = getBarX(rBarDraw(dr.points[0]));
           const cy1 = getPriceY(dr.points[0].price);
-          const cx2 = getBarX(resolveDrawingBarIndex(dr.points[1], rawPts));
+          const cx2 = getBarX(rBarDraw(dr.points[1]));
           const cy2 = getPriceY(dr.points[1].price);
           const off =
-            dr.tool === 'trendchannel' && dr.points.length >= 3
+            dr.points.length >= 3
               ? computeTrendChannelOffsetY(
                   cx1,
                   cy1,
                   cx2,
                   cy2,
-                  getBarX(resolveDrawingBarIndex(dr.points[2], rawPts)),
+                  getBarX(rBarDraw(dr.points[2])),
                   getPriceY(dr.points[2].price)
                 )
               : -38;
@@ -2433,42 +2633,26 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             dr.tool === 'trendchannel') &&
           dr.points.length >= 2
         ) {
-          const mx1 = getBarX(resolveDrawingBarIndex(dr.points[0], rawPts));
+          const mx1 = getBarX(rBarDraw(dr.points[0]));
           const my1 = getPriceY(dr.points[0].price);
-          const mx2 = getBarX(resolveDrawingBarIndex(dr.points[1], rawPts));
+          const mx2 = getBarX(rBarDraw(dr.points[1]));
           const my2 = getPriceY(dr.points[1].price);
           const midX = (mx1 + mx2) / 2;
           const midY = (my1 + my2) / 2;
           ctx.save();
-          ctx.fillStyle = 'rgba(41, 98, 255, 0.22)';
+          ctx.fillStyle = 'rgba(41, 98, 255, 0.28)';
           ctx.strokeStyle = '#FFFFFF';
-          ctx.lineWidth = 1.5;
+          ctx.lineWidth = 1.8;
           ctx.beginPath();
-          ctx.arc(midX, midY, 5.5, 0, Math.PI * 2);
+          ctx.arc(midX, midY, 6.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.beginPath();
+          ctx.arc(midX, midY, 1.8, 0, Math.PI * 2);
+          ctx.fill();
           ctx.restore();
         }
-
-        // High-contrast TradingView-style endpoint / vertex resize handles
-        dr.points.forEach((pt, idx) => {
-          const hx = dr.tool === 'hline' ? p.padLeft + p.plotW * 0.5 : getBarX(resolveDrawingBarIndex(pt, rawPts));
-          const hy = dr.tool === 'vline' ? p.paneRects.main.top + p.paneRects.main.height * 0.5 : getPriceY(pt.price);
-          const isActivePt = idx === p.selectedPointIdx;
-          const isWidthHandle = dr.tool === 'trendchannel' && idx === 2;
-          ctx.beginPath();
-          ctx.fillStyle = isActivePt ? 'rgba(245, 158, 11, 0.30)' : 'rgba(41, 98, 255, 0.25)';
-          ctx.arc(hx, hy, 12, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.fillStyle = isActivePt ? '#F59E0B' : isWidthHandle ? '#38BDF8' : '#FFFFFF';
-          ctx.strokeStyle = isActivePt ? '#FFFFFF' : ENTRY_COLOR;
-          ctx.lineWidth = 2.5;
-          ctx.beginPath();
-          ctx.arc(hx, hy, 7, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
-        });
       }
       ctx.restore();
     };
@@ -2536,98 +2720,182 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       resistances.forEach((r, idx) => drawSRLine(r, `R${idx + 1}`, 'rgba(239, 68, 68, 0.85)'));
     }
 
-    for (const dr of p.drawings) {
-      renderDrawing(dr, false);
+    const liveDrag = liveDragRef.current;
+    const liveBrush = liveBrushRef.current;
+    const activeDrawings = drawingsRef.current;
+    let selectedDrawingToHandle: ChartDrawing | null = null;
+    for (const dr of activeDrawings) {
+      const effectiveDr =
+        liveDrag && dr.id === liveDrag.id
+          ? { ...dr, points: liveDrag.points }
+          : liveBrush && dr.id === liveBrush.id
+            ? { ...dr, points: liveBrush.points }
+            : dr;
+      if (effectiveDr.id === activeSelId) {
+        selectedDrawingToHandle = effectiveDr;
+      }
+      renderDrawing(effectiveDr, false);
+    }
+    if (
+      liveBrush &&
+      !activeDrawings.some((d) => d.id === liveBrush.id)
+    ) {
+      renderDrawing(
+        {
+          id: liveBrush.id,
+          tool: 'brush',
+          color: p.defaultDrawColor,
+          strokeWidth: p.defaultStrokeWidth,
+          points: liveBrush.points,
+        },
+        false
+      );
     }
 
-    // Active multi-point (Zigzag / Trend Channel) drawing preview
-    if (
-      p.multiDrawPts.length > 0 &&
-      (p.activeTool === 'zigzag' || p.activeTool === 'trendchannel')
-    ) {
-      const hasHover =
-        viewRef.current.hoverIdx !== null && viewRef.current.hoverY !== null;
-      const previewPts: ChartDrawingPoint[] = [...p.multiDrawPts];
-      if (hasHover) {
-        const hoverPrice = getYPrice(viewRef.current.hoverY!);
-        const hoverIdx = clamp(viewRef.current.hoverIdx!, 0, N - 1);
-        const previewPrice = p.magnetEnabled
-          ? snapPriceToCandleOHLC(hoverIdx, hoverPrice, rawPts)
-          : hoverPrice;
-        previewPts.push({
-          timestamp: rawPts[hoverIdx].timestamp,
-          barIdxFallback: hoverIdx,
-          price: previewPrice,
+    // Active multi-point (Zigzag / Parallel Channel / Trend Channel) drawing preview (60fps ref-driven)
+    const liveActiveTool = activeToolRef.current;
+    const activeMultiPts = multiDrawPtsRef.current;
+    if (isMultiPointTool(liveActiveTool)) {
+      // Only show a moving rubber-band segment while actively touching/dragging or hovering with a real mouse cursor
+      // (never synthesize a stray forward line from a stale hover coordinate after lifting a finger).
+      const livePt: ChartDrawingPoint | null = liveMultiPreviewRef.current;
+      if (activeMultiPts.length > 0) {
+        const previewPts: ChartDrawingPoint[] = livePt
+          ? [...activeMultiPts, livePt]
+          : [...activeMultiPts];
+        if (previewPts.length >= 2) {
+          renderDrawing(
+            {
+              id: '__preview_multi__',
+              tool: liveActiveTool,
+              color: p.defaultDrawColor,
+              strokeWidth: p.defaultStrokeWidth,
+              points: previewPts,
+            },
+            true
+          );
+        }
+        // Show numbered vertex pins for committed points while drawing
+        activeMultiPts.forEach((pt, idx) => {
+          const px = getBarX(resolveDrawingBarIndex(pt, rawPts, barStepMs));
+          const py = getPriceY(pt.price);
+          ctx.save();
+          ctx.fillStyle = p.defaultDrawColor;
+          ctx.strokeStyle = '#FFFFFF';
+          ctx.lineWidth = 1.8;
+          ctx.beginPath();
+          ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.font = '700 9px "JetBrains Mono", ui-monospace, monospace';
+          ctx.fillStyle = '#FFFFFF';
+          ctx.textAlign = 'center';
+          ctx.fillText(String(idx + 1), px, py - 10);
+          ctx.restore();
         });
       }
-      if (previewPts.length >= 2) {
+      // Show live placement dot under finger/cursor before lifting
+      if (livePt) {
+        const lx = getBarX(resolveDrawingBarIndex(livePt, rawPts, barStepMs));
+        const ly = getPriceY(livePt.price);
+        ctx.save();
+        ctx.fillStyle = hexToRgba(p.defaultDrawColor, 0.35);
+        ctx.beginPath();
+        ctx.arc(lx, ly, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = isChannelTool(liveActiveTool) && activeMultiPts.length >= 2 ? '#38BDF8' : p.defaultDrawColor;
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // Active press-and-drag 2-point drawing preview (60fps zero React re-render)
+    const liveCreate = liveCreateRef.current;
+    if (liveCreate && isTwoPointTool(liveCreate.tool)) {
+      const toolColor =
+        liveCreate.tool === 'longpos'
+          ? '#089981'
+          : liveCreate.tool === 'shortpos'
+            ? '#F23645'
+            : p.defaultDrawColor;
+      renderDrawing(
+        {
+          id: '__live_create__',
+          tool: liveCreate.tool,
+          color: toolColor,
+          strokeWidth: p.defaultStrokeWidth,
+          points: [liveCreate.startPt, liveCreate.endPt],
+        },
+        true
+      );
+      [liveCreate.startPt, liveCreate.endPt].forEach((pt, idx) => {
+        const px = getBarX(resolveDrawingBarIndex(pt, rawPts, barStepMs));
+        const py = getPriceY(pt.price);
+        ctx.save();
+        ctx.fillStyle = idx === 0 ? 'rgba(41, 98, 255, 0.25)' : 'rgba(56, 189, 248, 0.25)';
+        ctx.beginPath();
+        ctx.arc(px, py, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.strokeStyle = toolColor;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(px, py, 6, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      });
+    } else if (pendingDrawPtRef.current && isTwoPointTool(liveActiveTool)) {
+      const activePendingPt = pendingDrawPtRef.current;
+      // Show crisp Point 1 anchor pin even before moving to Point 2
+      const p1x = getBarX(resolveDrawingBarIndex(activePendingPt, rawPts, barStepMs));
+      const p1y = getPriceY(activePendingPt.price);
+      const hasHover =
+        (viewRef.current.hoverExactBarIdx !== null || viewRef.current.hoverIdx !== null) &&
+        viewRef.current.hoverY !== null;
+      if (hasHover) {
+        const hoverPrice = getYPrice(viewRef.current.hoverY!);
+        const hoverExact =
+          viewRef.current.hoverExactBarIdx ?? clamp(viewRef.current.hoverIdx!, 0, N - 1);
+        const previewPrice = p.magnetEnabled
+          ? snapPriceToCandleOHLC(hoverExact, hoverPrice, rawPts)
+          : hoverPrice;
         renderDrawing(
           {
-            id: '__preview_multi__',
-            tool: p.activeTool,
+            id: '__preview__',
+            tool: liveActiveTool,
             color: p.defaultDrawColor,
             strokeWidth: p.defaultStrokeWidth,
-            points: previewPts,
+            points: [
+              activePendingPt,
+              {
+                timestamp: barIndexToTimestamp(hoverExact, rawPts, barStepMs),
+                barIdxFallback: hoverExact,
+                price: previewPrice,
+              },
+            ],
           },
           true
         );
       }
-      // Show vertex pins for committed points while drawing
-      p.multiDrawPts.forEach((pt, idx) => {
-        const px = getBarX(resolveDrawingBarIndex(pt, rawPts));
-        const py = getPriceY(pt.price);
-        ctx.save();
-        ctx.fillStyle = p.defaultDrawColor;
-        ctx.strokeStyle = '#FFFFFF';
-        ctx.lineWidth = 1.6;
-        ctx.beginPath();
-        ctx.arc(px, py, 5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.font = '700 9px "JetBrains Mono", ui-monospace, monospace';
-        ctx.fillStyle = '#FFFFFF';
-        ctx.textAlign = 'center';
-        ctx.fillText(String(idx + 1), px, py - 10);
-        ctx.restore();
-      });
-    }
-
-    // Active 2-click drawing preview following crosshair
-    if (
-      p.pendingDrawPt &&
-      p.activeTool !== 'cursor' &&
-      p.activeTool !== 'pricemarker' &&
-      p.activeTool !== 'zigzag' &&
-      p.activeTool !== 'trendchannel' &&
-      p.activeTool !== 'hline' &&
-      p.activeTool !== 'vline' &&
-      p.activeTool !== 'text' &&
-      p.activeTool !== 'brush' &&
-      viewRef.current.hoverIdx !== null &&
-      viewRef.current.hoverY !== null
-    ) {
-      const hoverPrice = getYPrice(viewRef.current.hoverY);
-      const hoverIdx = clamp(viewRef.current.hoverIdx, 0, N - 1);
-      const previewPrice = p.magnetEnabled
-        ? snapPriceToCandleOHLC(hoverIdx, hoverPrice, rawPts)
-        : hoverPrice;
-      renderDrawing(
-        {
-          id: '__preview__',
-          tool: p.activeTool,
-          color: p.defaultDrawColor,
-          strokeWidth: p.defaultStrokeWidth,
-          points: [
-            p.pendingDrawPt,
-            {
-              timestamp: rawPts[hoverIdx].timestamp,
-              barIdxFallback: hoverIdx,
-              price: previewPrice,
-            },
-          ],
-        },
-        true
-      );
+      ctx.save();
+      ctx.fillStyle = 'rgba(41, 98, 255, 0.28)';
+      ctx.beginPath();
+      ctx.arc(p1x, p1y, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#FFFFFF';
+      ctx.strokeStyle = p.defaultDrawColor;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(p1x, p1y, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
     }
 
     // Live Price Horizontal Dashed Line
@@ -2943,6 +3211,67 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     }
 
     ctx.restore(); // End main plot clip
+
+    // High-contrast TradingView-style endpoint / vertex resize handles rendered outside main clip so never sliced off
+    if (selectedDrawingToHandle && !liveCreate) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(
+        Math.max(0, p.padLeft - 14),
+        0,
+        plotRight - Math.max(0, p.padLeft - 14) + 14,
+        xAxisTop + 6
+      );
+      ctx.clip();
+      selectedDrawingToHandle.points.forEach((pt, idx) => {
+        const hx =
+          selectedDrawingToHandle!.tool === 'hline'
+            ? p.padLeft + p.plotW * 0.5
+            : getBarX(resolveDrawingBarIndex(pt, rawPts, barStepMs));
+        const hy =
+          selectedDrawingToHandle!.tool === 'vline'
+            ? p.paneRects.main.top + p.paneRects.main.height * 0.5
+            : getPriceY(pt.price);
+        if (hx < p.padLeft - 16 || hx > plotRight + 16 || hy < -16 || hy > xAxisTop + 16) return;
+        const isActivePt = idx === activeSelPtIdx;
+        const isWidthHandle = isChannelTool(selectedDrawingToHandle!.tool) && idx === 2;
+        ctx.beginPath();
+        ctx.fillStyle = isActivePt ? 'rgba(245, 158, 11, 0.34)' : isWidthHandle ? 'rgba(56, 189, 248, 0.34)' : 'rgba(41, 98, 255, 0.28)';
+        ctx.arc(hx, hy, 13, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.fillStyle = isActivePt ? '#F59E0B' : isWidthHandle ? '#38BDF8' : '#FFFFFF';
+        ctx.strokeStyle = isActivePt ? '#FFFFFF' : ENTRY_COLOR;
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.arc(hx, hy, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      });
+      // Legacy 2-pt Parallel Channel: show a sky-blue virtual width handle at the parallel rail midpoint
+      if (isChannelTool(selectedDrawingToHandle.tool) && selectedDrawingToHandle.points.length === 2) {
+        const vx1 = getBarX(resolveDrawingBarIndex(selectedDrawingToHandle.points[0], rawPts, barStepMs));
+        const vy1 = getPriceY(selectedDrawingToHandle.points[0].price);
+        const vx2 = getBarX(resolveDrawingBarIndex(selectedDrawingToHandle.points[1], rawPts, barStepMs));
+        const vy2 = getPriceY(selectedDrawingToHandle.points[1].price);
+        const vhx = (vx1 + vx2) / 2;
+        const vhy = (vy1 + vy2) / 2 - 38;
+        if (vhx >= p.padLeft - 16 && vhx <= plotRight + 16 && vhy >= -16 && vhy <= xAxisTop + 16) {
+          ctx.beginPath();
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.34)';
+          ctx.arc(vhx, vhy, 13, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#38BDF8';
+          ctx.strokeStyle = ENTRY_COLOR;
+          ctx.lineWidth = 2.6;
+          ctx.beginPath();
+          ctx.arc(vhx, vhy, 7.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
 
     // RIGHT AXIS TAGS: Draft / Pos SL & TP small price tags + Live Price Tag + Crosshair Tag + "+" Quick Order Button
     const drawAxisTag = (priceVal: number, bg: string, textColor = '#FFFFFF') => {
@@ -3315,7 +3644,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
         // ONLY show the "+" price marker button when user intentionally activates the Price Marker tool.
         // Normal chart touch/hover must NEVER spawn an unwanted "+" symbol!
-        if (p.priceMarkerMode || p.activeTool === 'pricemarker') {
+        if (priceMarkerModeRef.current || activeToolRef.current === 'pricemarker') {
           const plusSize = 22;
           const plusX = plotRight - plusSize - 4;
           const plusY = hoverY - plusSize / 2;
@@ -3513,9 +3842,11 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         };
       }
       const rect = canvas.getBoundingClientRect();
-      const rawX = clientX - rect.left;
+      const scaleX = rect.width > 0 ? p.width / rect.width : 1;
+      const scaleY = rect.height > 0 ? p.height / rect.height : 1;
+      const rawX = (clientX - rect.left) * scaleX;
       const relX = rawX - p.padLeft;
-      const relY = clientY - rect.top;
+      const relY = (clientY - rect.top) * scaleY;
       const zoomBars = clamp(viewRef.current.zoomBars, Math.min(6, N), N);
       const maxPan = Math.max(0, N - zoomBars);
       const minPan = getMinPanBars(zoomBars);
@@ -3738,43 +4069,132 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     scheduleDraw();
   };
 
-  const togglePriceMarkerTool = useCallback(() => {
-    setPendingDrawPt(null);
-    setMultiDrawPts([]);
-    setSelectedDrawingId(null);
-    setSelectedPointIdx(null);
-    if (priceMarkerMode || activeTool === 'pricemarker') {
-      setPriceMarkerMode(false);
-      setActiveTool('cursor');
-      if (!crosshairLocked) {
-        viewRef.current.hoverIdx = null;
-        viewRef.current.hoverRawBarIdx = null;
-        viewRef.current.hoverY = null;
-        scheduleDraw();
-      }
-    } else {
-      setPriceMarkerMode(true);
-      setActiveTool('pricemarker');
-    }
-  }, [priceMarkerMode, activeTool, crosshairLocked, scheduleDraw]);
-
-  const cancelActiveDrawingTool = useCallback(() => {
+  const exitDrawingModeSync = useCallback(() => {
+    activeToolRef.current = 'cursor';
+    priceMarkerModeRef.current = false;
+    pendingDrawPtRef.current = null;
+    multiDrawPtsRef.current = [];
+    liveMultiPreviewRef.current = null;
+    liveCreateRef.current = null;
+    liveBrushRef.current = null;
     setPendingDrawPt(null);
     setMultiDrawPts([]);
     setPriceMarkerMode(false);
     setActiveTool('cursor');
-    if (!crosshairLocked) {
+    if (!crosshairLockedRef.current) {
       viewRef.current.hoverIdx = null;
       viewRef.current.hoverRawBarIdx = null;
+      viewRef.current.hoverExactBarIdx = null;
       viewRef.current.hoverY = null;
+    }
+    scheduleDraw();
+  }, [scheduleDraw]);
+
+  const togglePriceMarkerTool = useCallback(() => {
+    pendingDrawPtRef.current = null;
+    multiDrawPtsRef.current = [];
+    liveMultiPreviewRef.current = null;
+    liveCreateRef.current = null;
+    liveBrushRef.current = null;
+    selectedDrawingIdRef.current = null;
+    selectedPointIdxRef.current = null;
+    setPendingDrawPt(null);
+    setMultiDrawPts([]);
+    setSelectedDrawingId(null);
+    setSelectedPointIdx(null);
+    if (priceMarkerModeRef.current || activeToolRef.current === 'pricemarker') {
+      exitDrawingModeSync();
+    } else {
+      setPriceMarkerModeSync(true);
+      setActiveToolSync('pricemarker');
       scheduleDraw();
     }
-  }, [crosshairLocked, scheduleDraw]);
+  }, [exitDrawingModeSync, setPriceMarkerModeSync, setActiveToolSync, scheduleDraw]);
+
+  const cancelActiveDrawingTool = useCallback(() => {
+    exitDrawingModeSync();
+  }, [exitDrawingModeSync]);
+
+  const selectDrawingTool = useCallback(
+    (toolId: DrawingToolType) => {
+      if (toolId === 'pricemarker') {
+        togglePriceMarkerTool();
+        return;
+      }
+      if (toolId === 'cursor' || activeToolRef.current === toolId) {
+        // When stepping back from an in-progress Zigzag or Channel with >= 2 points, save it right where it is and exit
+        if (activeToolRef.current === 'zigzag' && multiDrawPtsRef.current.length >= 2) {
+          actionsRef.current.finishZigzagDrawing();
+          return;
+        }
+        if (isChannelTool(activeToolRef.current) && multiDrawPtsRef.current.length >= 2) {
+          actionsRef.current.finishChannelDrawing();
+          return;
+        }
+        exitDrawingModeSync();
+        return;
+      }
+      priceMarkerModeRef.current = false;
+      activeToolRef.current = toolId;
+      pendingDrawPtRef.current = null;
+      multiDrawPtsRef.current = [];
+      liveMultiPreviewRef.current = null;
+      liveCreateRef.current = null;
+      liveBrushRef.current = null;
+      selectedDrawingIdRef.current = null;
+      selectedPointIdxRef.current = null;
+      setPriceMarkerMode(false);
+      setActiveTool(toolId);
+      setPendingDrawPt(null);
+      setMultiDrawPts([]);
+      setSelectedDrawingId(null);
+      setSelectedPointIdx(null);
+      scheduleDraw();
+    },
+    [togglePriceMarkerTool, exitDrawingModeSync, scheduleDraw]
+  );
+
+  const undoMultiDrawPt = useCallback(() => {
+    const next = multiDrawPtsRef.current.slice(0, -1);
+    liveMultiPreviewRef.current = null;
+    if (!crosshairLockedRef.current) {
+      viewRef.current.hoverIdx = null;
+      viewRef.current.hoverRawBarIdx = null;
+      viewRef.current.hoverExactBarIdx = null;
+      viewRef.current.hoverY = null;
+    }
+    setMultiDrawPtsSync(next);
+    scheduleDraw();
+  }, [setMultiDrawPtsSync, scheduleDraw]);
+
+  const synthesizeChannelWidthPoint = useCallback(
+    (p0: ChartDrawingPoint, p1: ChartDrawingPoint, offsetPx = -38): ChartDrawingPoint => {
+      const p = renderParamsRef.current;
+      const stepMs = estimateBarStepMs(p.points, p.timeframe);
+      const b0 = resolveDrawingBarIndex(p0, p.points, stepMs);
+      const b1 = resolveDrawingBarIndex(p1, p.points, stepMs);
+      const midBar = (b0 + b1) / 2;
+      const logMode = viewRef.current.logScale && viewRef.current.manualMin > 0;
+      const y0 = mapPriceToY(p0.price, viewRef.current.manualMin, viewRef.current.manualMax, p.paneRects.main, logMode);
+      const y1 = mapPriceToY(p1.price, viewRef.current.manualMin, viewRef.current.manualMax, p.paneRects.main, logMode);
+      const widthPrice = Math.max(
+        0.000001,
+        mapYToPrice((y0 + y1) / 2 + offsetPx, viewRef.current.manualMin, viewRef.current.manualMax, p.paneRects.main, logMode)
+      );
+      return {
+        timestamp: barIndexToTimestamp(midBar, p.points, stepMs),
+        barIdxFallback: midBar,
+        price: Number.isFinite(widthPrice) ? widthPrice : p0.price,
+      };
+    },
+    [mapPriceToY, mapYToPrice]
+  );
 
   const finishZigzagDrawing = useCallback(() => {
-    if (multiDrawPts.length < 2) {
-      setMultiDrawPts([]);
-      setActiveTool('cursor');
+    const pts = multiDrawPtsRef.current;
+    liveMultiPreviewRef.current = null;
+    if (pts.length < 2) {
+      exitDrawingModeSync();
       return;
     }
     const created: ChartDrawing = {
@@ -3782,14 +4202,60 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       tool: 'zigzag',
       color: defaultDrawColor,
       strokeWidth: defaultStrokeWidth,
-      points: multiDrawPts,
+      points: pts.map((pt) => ({ ...pt })),
     };
-    setMultiDrawPts([]);
-    applyDrawingsMutation((prev) => [...prev, created]);
+    const prev = drawingsRef.current;
+    const next = [...prev, created];
+    pushUndoSnapshot(prev);
+    drawingsRef.current = next;
+    selectedDrawingIdRef.current = created.id;
+    selectedPointIdxRef.current = created.points.length - 1;
+    setDrawings(next);
+    saveChartDrawings(marketId, symbol, next);
     setSelectedDrawingId(created.id);
     setSelectedPointIdx(created.points.length - 1);
-    setActiveTool('cursor');
-  }, [multiDrawPts, defaultDrawColor, defaultStrokeWidth, applyDrawingsMutation]);
+    exitDrawingModeSync();
+  }, [defaultDrawColor, defaultStrokeWidth, pushUndoSnapshot, marketId, symbol, exitDrawingModeSync]);
+
+  const finishChannelDrawing = useCallback(
+    (explicitPoints?: ChartDrawingPoint[], explicitTool?: DrawingToolType) => {
+      const pts = explicitPoints ?? multiDrawPtsRef.current;
+      const tool: 'channel' | 'trendchannel' =
+        explicitTool && isChannelTool(explicitTool)
+          ? explicitTool
+          : isChannelTool(activeToolRef.current)
+            ? activeToolRef.current
+            : 'channel';
+      liveMultiPreviewRef.current = null;
+      if (pts.length < 2) {
+        exitDrawingModeSync();
+        return;
+      }
+      const finalPts =
+        pts.length >= 3
+          ? pts.slice(0, 3).map((pt) => ({ ...pt }))
+          : [{ ...pts[0] }, { ...pts[1] }, synthesizeChannelWidthPoint(pts[0], pts[1], -38)];
+      const created: ChartDrawing = {
+        id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        tool,
+        color: actionsRef.current.defaultDrawColor,
+        strokeWidth: actionsRef.current.defaultStrokeWidth,
+        points: finalPts,
+      };
+      const prev = drawingsRef.current;
+      const next = [...prev, created];
+      pushUndoSnapshot(prev);
+      drawingsRef.current = next;
+      selectedDrawingIdRef.current = created.id;
+      selectedPointIdxRef.current = 2;
+      setDrawings(next);
+      saveChartDrawings(marketId, symbol, next);
+      setSelectedDrawingId(created.id);
+      setSelectedPointIdx(2);
+      exitDrawingModeSync();
+    },
+    [marketId, symbol, pushUndoSnapshot, synthesizeChannelWidthPoint, exitDrawingModeSync]
+  );
 
   // Ref wrappers so non-passive touch/wheel listeners always invoke latest actions
   const actionsRef = useRef({
@@ -3810,15 +4276,21 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     setAutoScaleY,
     setPendingDrawPt,
     setMultiDrawPts,
-    setPriceMarkerMode,
+    setMultiDrawPtsSync,
+    setPriceMarkerMode: setPriceMarkerModeSync,
+    setCrosshairLocked,
     setDrawings: applyDrawingsMutation,
     setRawDrawings: setDrawings,
     pushUndoSnapshot,
-    setActiveTool,
+    setActiveTool: setActiveToolSync,
+    exitDrawingModeSync,
     setSelectedDrawingId,
     setSelectedPointIdx,
     setDraftOrder,
     finishZigzagDrawing,
+    finishChannelDrawing,
+    undoMultiDrawPt,
+    synthesizeChannelWidthPoint,
   });
   actionsRef.current = {
     activeTool,
@@ -3838,42 +4310,125 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     setAutoScaleY,
     setPendingDrawPt,
     setMultiDrawPts,
-    setPriceMarkerMode,
+    setMultiDrawPtsSync,
+    setPriceMarkerMode: setPriceMarkerModeSync,
+    setCrosshairLocked,
     setDrawings: applyDrawingsMutation,
     setRawDrawings: setDrawings,
     pushUndoSnapshot,
-    setActiveTool,
+    setActiveTool: setActiveToolSync,
+    exitDrawingModeSync,
     setSelectedDrawingId,
     setSelectedPointIdx,
     setDraftOrder,
     finishZigzagDrawing,
+    finishChannelDrawing,
+    undoMultiDrawPt,
+    synthesizeChannelWidthPoint,
   };
 
-  // Place or update drawing point helper
-  const placeDrawingPoint = useCallback((clientX: number, clientY: number) => {
+  // Converts a client pointer/touch coordinate into an exact fractional bar + timestamp drawing point
+  const buildDrawingPointFromClient = useCallback((clientX: number, clientY: number): ChartDrawingPoint | null => {
     const p = renderParamsRef.current;
     const act = actionsRef.current;
     const hit = hitTestCanvas(clientX, clientY);
-    if (hit.idx === null || hit.price === null || p.points.length === 0) return false;
-
-    const rawIdx = hit.rawBarIdx;
-    const isFutureDraw = rawIdx >= p.points.length;
-    const rawPt = p.points[hit.idx];
-    const futureTs = isFutureDraw
-      ? p.points[p.points.length - 1].timestamp +
-        (rawIdx - (p.points.length - 1)) * estimateBarStepMs(p.points, p.timeframe)
-      : rawPt.timestamp;
+    if (hit.idx === null || hit.price === null || p.points.length === 0) return null;
+    const stepMs = estimateBarStepMs(p.points, p.timeframe);
+    const exactBar = hit.exactBarIdx;
+    const isInsideBars = exactBar >= -0.5 && exactBar <= p.points.length - 0.5;
     const snappedPrice =
-      !isFutureDraw && act.magnetEnabled
-        ? snapPriceToCandleOHLC(hit.idx, hit.price, p.points)
+      isInsideBars && act.magnetEnabled
+        ? snapPriceToCandleOHLC(exactBar, hit.price, p.points)
         : hit.price;
-    const newPt: ChartDrawingPoint = {
-      timestamp: futureTs,
-      barIdxFallback: rawIdx,
-      price: snappedPrice,
+    return {
+      timestamp: barIndexToTimestamp(exactBar, p.points, stepMs),
+      barIdxFallback: exactBar,
+      price: Math.max(0.000001, snappedPrice),
     };
+  }, [hitTestCanvas]);
 
-    if (act.activeTool === 'pricemarker') {
+  // Finalize a 2-point drawing synchronously with undo + persistence + guaranteed mode exit
+  const commitTwoPointDrawing = useCallback((tool: DrawingToolType, p1: ChartDrawingPoint, p2: ChartDrawingPoint) => {
+    if (tool === 'cursor') return null;
+    const act = actionsRef.current;
+    const toolColor =
+      tool === 'longpos'
+        ? '#089981'
+        : tool === 'shortpos'
+          ? '#F23645'
+          : act.defaultDrawColor;
+    const created: ChartDrawing = {
+      id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      tool,
+      color: toolColor,
+      strokeWidth: act.defaultStrokeWidth,
+      points: [p1, p2],
+    };
+    const prev = drawingsRef.current;
+    const next = [...prev, created];
+    act.pushUndoSnapshot(prev);
+    drawingsRef.current = next;
+    selectedDrawingIdRef.current = created.id;
+    selectedPointIdxRef.current = null;
+    act.setRawDrawings(next);
+    saveChartDrawings(marketId, symbol, next);
+    act.setSelectedDrawingId(created.id);
+    act.setSelectedPointIdx(null);
+    // Synchronously exit active drawing mode so subsequent chart touches never start another line
+    act.exitDrawingModeSync();
+    return created;
+  }, [marketId, symbol]);
+
+  const finishTwoPointDrawing = useCallback(() => {
+    const tool = activeToolRef.current;
+    const p1 = pendingDrawPtRef.current;
+    if (!isTwoPointTool(tool) || !p1) {
+      exitDrawingModeSync();
+      return;
+    }
+    const p = renderParamsRef.current;
+    const stepMs = estimateBarStepMs(p.points, p.timeframe);
+    let p2: ChartDrawingPoint | null = liveCreateRef.current?.endPt ?? null;
+    if (
+      !p2 &&
+      (viewRef.current.hoverExactBarIdx !== null || viewRef.current.hoverIdx !== null) &&
+      viewRef.current.hoverY !== null
+    ) {
+      const hoverBar = viewRef.current.hoverExactBarIdx ?? viewRef.current.hoverIdx!;
+      const logMode = viewRef.current.logScale && viewRef.current.manualMin > 0;
+      const hoverPrice = mapYToPrice(
+        viewRef.current.hoverY,
+        viewRef.current.manualMin,
+        viewRef.current.manualMax,
+        p.paneRects.main,
+        logMode
+      );
+      p2 = {
+        timestamp: barIndexToTimestamp(hoverBar, p.points, stepMs),
+        barIdxFallback: hoverBar,
+        price: Math.max(0.000001, hoverPrice),
+      };
+    }
+    if (!p2 || (Math.abs(p2.barIdxFallback - p1.barIdxFallback) < 0.5 && Math.abs(p2.price - p1.price) < p1.price * 0.0005)) {
+      const baseBar = resolveDrawingBarIndex(p1, p.points, stepMs);
+      const targetBar = baseBar + Math.max(4, Math.min(12, Math.round(viewRef.current.zoomBars * 0.16)));
+      p2 = {
+        timestamp: barIndexToTimestamp(targetBar, p.points, stepMs),
+        barIdxFallback: targetBar,
+        price: p1.price,
+      };
+    }
+    commitTwoPointDrawing(tool, p1, p2);
+  }, [commitTwoPointDrawing, exitDrawingModeSync, mapYToPrice]);
+
+  // Place or update drawing point helper
+  const placeDrawingPoint = useCallback((clientX: number, clientY: number) => {
+    const act = actionsRef.current;
+    const currentTool = activeToolRef.current;
+    const newPt = buildDrawingPointFromClient(clientX, clientY);
+    if (!newPt) return false;
+
+    if (currentTool === 'pricemarker') {
       const created: ChartDrawing = {
         id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         tool: 'pricemarker',
@@ -3881,67 +4436,65 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         strokeWidth: act.defaultStrokeWidth,
         points: [newPt],
       };
-      act.setDrawings((prev) => [...prev, created]);
+      const prev = drawingsRef.current;
+      const next = [...prev, created];
+      act.pushUndoSnapshot(prev);
+      drawingsRef.current = next;
+      selectedDrawingIdRef.current = created.id;
+      selectedPointIdxRef.current = 0;
+      act.setRawDrawings(next);
+      saveChartDrawings(marketId, symbol, next);
       act.setSelectedDrawingId(created.id);
       act.setSelectedPointIdx(0);
-      act.setPriceMarkerMode(false);
-      act.setActiveTool('cursor');
-      if (!crosshairLockedRef.current) {
-        viewRef.current.hoverIdx = null;
-        viewRef.current.hoverRawBarIdx = null;
-        viewRef.current.hoverY = null;
-        scheduleDraw();
-      }
+      act.exitDrawingModeSync();
       return true;
     }
 
-    if (act.activeTool === 'hline' || act.activeTool === 'vline') {
+    if (currentTool === 'hline' || currentTool === 'vline') {
       const created: ChartDrawing = {
         id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        tool: act.activeTool,
+        tool: currentTool,
         color: act.defaultDrawColor,
         strokeWidth: act.defaultStrokeWidth,
         points: [newPt],
       };
-      act.setDrawings((prev) => [...prev, created]);
+      const prev = drawingsRef.current;
+      const next = [...prev, created];
+      act.pushUndoSnapshot(prev);
+      drawingsRef.current = next;
+      selectedDrawingIdRef.current = created.id;
+      selectedPointIdxRef.current = 0;
+      act.setRawDrawings(next);
+      saveChartDrawings(marketId, symbol, next);
       act.setSelectedDrawingId(created.id);
       act.setSelectedPointIdx(0);
-      act.setActiveTool('cursor');
+      act.exitDrawingModeSync();
       return true;
     }
 
-    if (act.activeTool === 'zigzag') {
-      act.setMultiDrawPts((prev) => [...prev, newPt]);
+    if (currentTool === 'zigzag') {
+      act.setMultiDrawPtsSync([...multiDrawPtsRef.current, newPt]);
+      scheduleDraw();
       return true;
     }
 
-    if (act.activeTool === 'trendchannel') {
-      const nextPts = [...act.multiDrawPts, newPt];
+    if (isChannelTool(currentTool)) {
+      const nextPts = [...multiDrawPtsRef.current, newPt];
       if (nextPts.length < 3) {
-        act.setMultiDrawPts(nextPts);
+        act.setMultiDrawPtsSync(nextPts);
+        scheduleDraw();
       } else {
-        const created: ChartDrawing = {
-          id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          tool: 'trendchannel',
-          color: act.defaultDrawColor,
-          strokeWidth: act.defaultStrokeWidth,
-          points: nextPts.slice(0, 3),
-        };
-        act.setMultiDrawPts([]);
-        act.setDrawings((prev) => [...prev, created]);
-        act.setSelectedDrawingId(created.id);
-        act.setSelectedPointIdx(2);
-        act.setActiveTool('cursor');
+        act.finishChannelDrawing(nextPts, currentTool);
       }
       return true;
     }
 
-    if (act.activeTool === 'text') {
+    if (currentTool === 'text') {
       setTextModal({ mode: 'create', point: newPt, value: '' });
       return true;
     }
 
-    if (act.activeTool === 'brush') {
+    if (currentTool === 'brush') {
       const created: ChartDrawing = {
         id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         tool: 'brush',
@@ -3949,38 +4502,32 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         strokeWidth: act.defaultStrokeWidth,
         points: [newPt],
       };
-      act.setDrawings((prev) => [...prev, created]);
+      const prev = drawingsRef.current;
+      const next = [...prev, created];
+      act.pushUndoSnapshot(prev);
+      drawingsRef.current = next;
+      selectedDrawingIdRef.current = created.id;
+      selectedPointIdxRef.current = null;
+      act.setRawDrawings(next);
+      saveChartDrawings(marketId, symbol, next);
       act.setSelectedDrawingId(created.id);
+      act.setSelectedPointIdx(null);
+      act.exitDrawingModeSync();
       return true;
     }
 
-    if (act.activeTool !== 'cursor') {
-      if (!act.pendingDrawPt) {
+    if (currentTool !== 'cursor') {
+      if (!pendingDrawPtRef.current) {
+        pendingDrawPtRef.current = newPt;
         act.setPendingDrawPt(newPt);
+        scheduleDraw();
       } else {
-        const toolColor =
-          act.activeTool === 'longpos'
-            ? '#089981'
-            : act.activeTool === 'shortpos'
-              ? '#F23645'
-              : act.defaultDrawColor;
-        const created: ChartDrawing = {
-          id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          tool: act.activeTool,
-          color: toolColor,
-          strokeWidth: act.defaultStrokeWidth,
-          points: [act.pendingDrawPt, newPt],
-        };
-        act.setPendingDrawPt(null);
-        act.setDrawings((prev) => [...prev, created]);
-        act.setSelectedDrawingId(created.id);
-        act.setSelectedPointIdx(1);
-        act.setActiveTool('cursor');
+        commitTwoPointDrawing(currentTool, pendingDrawPtRef.current, newPt);
       }
       return true;
     }
     return false;
-  }, [hitTestCanvas, scheduleDraw]);
+  }, [buildDrawingPointFromClient, commitTwoPointDrawing, marketId, symbol, scheduleDraw]);
 
   // Hit-test drawing anchor handles or drawing body for selection, moving, and resizing
   const hitTestDrawingDetail = useCallback((clientX: number, clientY: number): {
@@ -3989,43 +4536,88 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     pointIdx: number;
   } | null => {
     const p = renderParamsRef.current;
-    const act = actionsRef.current;
     const canvas = canvasRef.current;
     if (!canvas || p.points.length === 0) return null;
     const rect = canvas.getBoundingClientRect();
-    const px = clientX - rect.left;
-    const py = clientY - rect.top;
+    const scaleX = rect.width > 0 ? p.width / rect.width : 1;
+    const scaleY = rect.height > 0 ? p.height / rect.height : 1;
+    const px = (clientX - rect.left) * scaleX;
+    const py = (clientY - rect.top) * scaleY;
 
     const zoomBars = clamp(viewRef.current.zoomBars, Math.min(6, p.points.length), p.points.length);
     const minPan = getMinPanBars(zoomBars);
     const panBars = clamp(viewRef.current.panBars, minPan, Math.max(0, p.points.length - zoomBars));
     const leftIdx = p.points.length - panBars - zoomBars;
     const stepW = p.plotW / zoomBars;
+    const stepMs = estimateBarStepMs(p.points, p.timeframe);
     const getX = (idx: number) => p.padLeft + (idx + 0.5 - leftIdx) * stepW;
     const logMode = viewRef.current.logScale && viewRef.current.manualMin > 0;
     const getY = (val: number) =>
       mapPriceToY(val, viewRef.current.manualMin, viewRef.current.manualMax, p.paneRects.main, logMode);
+    const list = drawingsRef.current;
+    const selId = selectedDrawingIdRef.current;
+    const rBar = (pt: ChartDrawingPoint) => resolveDrawingBarIndex(pt, p.points, stepMs);
 
-    // Priority 1: Anchor handles on currently selected drawing (generous thumb-friendly 28px touch radius)
-    if (act.selectedDrawingId) {
-      const selDr = act.drawings.find((d) => d.id === act.selectedDrawingId);
+    // Priority 1: Selected drawing — 44px endpoint touch targets with smart midpoint priority so short lines move easily
+    if (selId) {
+      const selDr = list.find((d) => d.id === selId);
       if (selDr) {
+        let bestIdx = -1;
+        let bestDist = 22;
         for (let pi = 0; pi < selDr.points.length; pi++) {
           const pt = selDr.points[pi];
-          const hx = selDr.tool === 'hline' ? p.padLeft + p.plotW * 0.5 : getX(resolveDrawingBarIndex(pt, p.points));
+          const hx = selDr.tool === 'hline' ? p.padLeft + p.plotW * 0.5 : getX(rBar(pt));
           const hy = selDr.tool === 'vline' ? p.paneRects.main.top + p.paneRects.main.height * 0.5 : getY(pt.price);
-          if (Math.hypot(px - hx, py - hy) <= 28) {
-            return { id: selDr.id, part: 'handle', pointIdx: pi };
+          const dist = Math.hypot(px - hx, py - hy);
+          if (dist <= bestDist) {
+            bestDist = dist;
+            bestIdx = pi;
           }
+        }
+        // Check virtual width handle on legacy 2-pt Parallel Channel drawings so dragging promotes them to 3-pt
+        if (isChannelTool(selDr.tool) && selDr.points.length === 2) {
+          const vhx = (getX(rBar(selDr.points[0])) + getX(rBar(selDr.points[1]))) / 2;
+          const vhy = (getY(selDr.points[0].price) + getY(selDr.points[1].price)) / 2 - 38;
+          const vDist = Math.hypot(px - vhx, py - vhy);
+          if (vDist <= bestDist) {
+            bestDist = vDist;
+            bestIdx = 2;
+          }
+        }
+        // On 2-pt lines and channels, prioritize moving the entire line when tapping near midpoint
+        // (never overrides the dedicated 3rd width handle on channels).
+        if (
+          bestIdx !== 2 &&
+          selDr.points.length >= 2 &&
+          (selDr.tool === 'trendline' ||
+            selDr.tool === 'ray' ||
+            selDr.tool === 'extline' ||
+            selDr.tool === 'arrow' ||
+            selDr.tool === 'channel' ||
+            selDr.tool === 'trendchannel')
+        ) {
+          const sx1 = getX(rBar(selDr.points[0]));
+          const sy1 = getY(selDr.points[0].price);
+          const sx2 = getX(rBar(selDr.points[1]));
+          const sy2 = getY(selDr.points[1].price);
+          const segLen = Math.hypot(sx2 - sx1, sy2 - sy1);
+          const midDist = Math.hypot(px - (sx1 + sx2) / 2, py - (sy1 + sy2) / 2);
+          const midRadius = Math.max(14, Math.min(20, segLen * 0.25));
+          if (midDist <= midRadius && midDist <= bestDist) {
+            return { id: selDr.id, part: 'body', pointIdx: -1 };
+          }
+        }
+        if (bestIdx >= 0) {
+          return { id: selDr.id, part: 'handle', pointIdx: bestIdx };
         }
       }
     }
 
-    // Priority 2: Drawing handles & body (top-most first, generous mobile touch tolerances)
-    for (let i = act.drawings.length - 1; i >= 0; i--) {
-      const dr = act.drawings[i];
+    // Priority 2: Drawing body / handles (top-most first; unselected lines favor selecting & moving the whole line)
+    for (let i = list.length - 1; i >= 0; i--) {
+      const dr = list[i];
       if (dr.tool === 'pricemarker' && dr.points[0]) {
-        const mx = getX(resolveDrawingBarIndex(dr.points[0], p.points));
+        const mx = getX(rBar(dr.points[0]));
         const my = getY(dr.points[0].price);
         if (Math.hypot(px - mx, py - my) <= 24 || Math.abs(py - my) < 16) {
           return { id: dr.id, part: 'body', pointIdx: 0 };
@@ -4033,66 +4625,82 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       } else if (dr.tool === 'hline' && dr.points[0]) {
         if (Math.abs(py - getY(dr.points[0].price)) < 18) return { id: dr.id, part: 'body', pointIdx: 0 };
       } else if (dr.tool === 'vline' && dr.points[0]) {
-        if (Math.abs(px - getX(resolveDrawingBarIndex(dr.points[0], p.points))) < 18) return { id: dr.id, part: 'body', pointIdx: 0 };
+        if (Math.abs(px - getX(rBar(dr.points[0]))) < 18) return { id: dr.id, part: 'body', pointIdx: 0 };
       } else if (dr.tool === 'text' && dr.points[0]) {
-        const tx = getX(resolveDrawingBarIndex(dr.points[0], p.points));
+        const tx = getX(rBar(dr.points[0]));
         const ty = getY(dr.points[0].price);
         if (Math.abs(px - tx) < 48 && Math.abs(py - ty) < 22) return { id: dr.id, part: 'body', pointIdx: 0 };
       } else if ((dr.tool === 'brush' || dr.tool === 'zigzag') && dr.points.length >= 2) {
-        if (dr.tool === 'zigzag') {
+        if (dr.tool === 'zigzag' && dr.id === selId) {
+          let bestVi = -1;
+          let bestVd = 22;
           for (let vi = 0; vi < dr.points.length; vi++) {
-            const vx = getX(resolveDrawingBarIndex(dr.points[vi], p.points));
+            const vx = getX(rBar(dr.points[vi]));
             const vy = getY(dr.points[vi].price);
-            if (Math.hypot(px - vx, py - vy) <= 24) return { id: dr.id, part: 'handle', pointIdx: vi };
-          }
-        }
-        for (let k = 1; k < dr.points.length; k++) {
-          const x1 = getX(resolveDrawingBarIndex(dr.points[k - 1], p.points));
-          const y1 = getY(dr.points[k - 1].price);
-          const x2 = getX(resolveDrawingBarIndex(dr.points[k], p.points));
-          const y2 = getY(dr.points[k].price);
-          if (distToSegment(px, py, x1, y1, x2, y2) < 20) return { id: dr.id, part: 'body', pointIdx: -1 };
-        }
-      } else if (dr.points.length >= 2) {
-        const x1 = getX(resolveDrawingBarIndex(dr.points[0], p.points));
-        const y1 = getY(dr.points[0].price);
-        const x2 = getX(resolveDrawingBarIndex(dr.points[1], p.points));
-        const y2 = getY(dr.points[1].price);
-
-        // Allow grabbing endpoints directly even on unselected Trend/Channel/Arrow lines
-        if (
-          dr.tool === 'trendline' ||
-          dr.tool === 'ray' ||
-          dr.tool === 'extline' ||
-          dr.tool === 'arrow' ||
-          dr.tool === 'channel' ||
-          dr.tool === 'trendchannel'
-        ) {
-          for (let pi = 0; pi < dr.points.length; pi++) {
-            const hx = getX(resolveDrawingBarIndex(dr.points[pi], p.points));
-            const hy = getY(dr.points[pi].price);
-            if (Math.hypot(px - hx, py - hy) <= 24) {
-              return { id: dr.id, part: 'handle', pointIdx: pi };
+            const vd = Math.hypot(px - vx, py - vy);
+            if (vd <= bestVd) {
+              bestVd = vd;
+              bestVi = vi;
             }
           }
+          if (bestVi >= 0) return { id: dr.id, part: 'handle', pointIdx: bestVi };
+        }
+        for (let k = 1; k < dr.points.length; k++) {
+          const x1 = getX(rBar(dr.points[k - 1]));
+          const y1 = getY(dr.points[k - 1].price);
+          const x2 = getX(rBar(dr.points[k]));
+          const y2 = getY(dr.points[k].price);
+          if (distToSegment(px, py, x1, y1, x2, y2) < 22) return { id: dr.id, part: 'body', pointIdx: -1 };
+        }
+      } else if (dr.points.length >= 2) {
+        const x1 = getX(rBar(dr.points[0]));
+        const y1 = getY(dr.points[0].price);
+        const x2 = getX(rBar(dr.points[1]));
+        const y2 = getY(dr.points[1].price);
+        const segLen = Math.hypot(x2 - x1, y2 - y1);
+
+        // Allow direct endpoint grab on unselected lines only on long lines when directly over an endpoint
+        if (
+          segLen > 48 &&
+          (dr.tool === 'trendline' ||
+            dr.tool === 'ray' ||
+            dr.tool === 'extline' ||
+            dr.tool === 'arrow' ||
+            dr.tool === 'channel' ||
+            dr.tool === 'trendchannel')
+        ) {
+          const midDist = Math.hypot(px - (x1 + x2) / 2, py - (y1 + y2) / 2);
+          let bestPi = -1;
+          let bestPd = 18;
+          for (let pi = 0; pi < dr.points.length; pi++) {
+            const hx = getX(rBar(dr.points[pi]));
+            const hy = getY(dr.points[pi].price);
+            const pd = Math.hypot(px - hx, py - hy);
+            if (pd <= bestPd && (pi === 2 || pd < midDist)) {
+              bestPd = pd;
+              bestPi = pi;
+            }
+          }
+          if (bestPi >= 0) return { id: dr.id, part: 'handle', pointIdx: bestPi };
         }
 
-        if (dr.tool === 'channel' || dr.tool === 'trendchannel') {
+        if (isChannelTool(dr.tool)) {
           const offsetPx =
-            dr.tool === 'trendchannel' && dr.points.length >= 3
+            dr.points.length >= 3
               ? computeTrendChannelOffsetY(
                   x1,
                   y1,
                   x2,
                   y2,
-                  getX(resolveDrawingBarIndex(dr.points[2], p.points)),
+                  getX(rBar(dr.points[2])),
                   getY(dr.points[2].price)
                 )
               : -38;
           if (
-            distToSegment(px, py, x1, y1, x2, y2) < 20 ||
-            distToSegment(px, py, x1, y1 + offsetPx, x2, y2 + offsetPx) < 20 ||
-            distToSegment(px, py, x1, y1 + offsetPx / 2, x2, y2 + offsetPx / 2) < 20
+            distToSegment(px, py, x1, y1, x2, y2) < 22 ||
+            distToSegment(px, py, x1, y1 + offsetPx, x2, y2 + offsetPx) < 22 ||
+            distToSegment(px, py, x1, y1 + offsetPx / 2, x2, y2 + offsetPx / 2) < 22 ||
+            isPointInChannelBand(px, py, x1, y1, x2, y2, offsetPx, 10)
           ) {
             return { id: dr.id, part: 'body', pointIdx: -1 };
           }
@@ -4111,23 +4719,72 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           const minY = Math.min(y1, y2) - (dr.tool === 'longpos' || dr.tool === 'shortpos' ? 40 : 12);
           const maxY = Math.max(y1, y2) + (dr.tool === 'longpos' || dr.tool === 'shortpos' ? 40 : 12);
           if (px >= minX && px <= maxX && py >= minY && py <= maxY) return { id: dr.id, part: 'body', pointIdx: -1 };
-        } else if (dr.tool === 'extline' && Math.abs(x2 - x1) > 1) {
-          const slope = (y2 - y1) / (x2 - x1);
-          if (distToSegment(px, py, p.padLeft, y1 + slope * (p.padLeft - x1), p.padLeft + p.plotW, y1 + slope * (p.padLeft + p.plotW - x1)) < 20) {
+        } else if (dr.tool === 'extline') {
+          if (Math.abs(x2 - x1) > 1) {
+            const slope = (y2 - y1) / (x2 - x1);
+            if (distToSegment(px, py, p.padLeft, y1 + slope * (p.padLeft - x1), p.padLeft + p.plotW, y1 + slope * (p.padLeft + p.plotW - x1)) < 22) {
+              return { id: dr.id, part: 'body', pointIdx: -1 };
+            }
+          } else if (distToSegment(px, py, x1, p.paneRects.main.top, x1, p.paneRects.main.bottom) < 22) {
             return { id: dr.id, part: 'body', pointIdx: -1 };
           }
-        } else if (dr.tool === 'ray' && Math.abs(x2 - x1) > 1) {
-          const slope = (y2 - y1) / (x2 - x1);
-          const farX = x2 >= x1 ? p.padLeft + p.plotW : p.padLeft;
-          const farY = y1 + slope * (farX - x1);
-          if (distToSegment(px, py, x1, y1, farX, farY) < 20) return { id: dr.id, part: 'body', pointIdx: -1 };
-        } else if (distToSegment(px, py, x1, y1, x2, y2) < 20) {
+        } else if (dr.tool === 'ray') {
+          if (Math.abs(x2 - x1) > 1) {
+            const slope = (y2 - y1) / (x2 - x1);
+            const farX = x2 >= x1 ? p.padLeft + p.plotW : p.padLeft;
+            const farY = y1 + slope * (farX - x1);
+            if (distToSegment(px, py, x1, y1, farX, farY) < 22) return { id: dr.id, part: 'body', pointIdx: -1 };
+          } else {
+            const farY = y2 >= y1 ? p.paneRects.main.bottom : p.paneRects.main.top;
+            if (distToSegment(px, py, x1, y1, x1, farY) < 22) return { id: dr.id, part: 'body', pointIdx: -1 };
+          }
+        } else if (distToSegment(px, py, x1, y1, x2, y2) < 22) {
           return { id: dr.id, part: 'body', pointIdx: -1 };
         }
       }
     }
     return null;
   }, [mapPriceToY]);
+
+  // Commit active imperative drawing drag cleanly (single undo snapshot + synchronous persistence)
+  const commitLiveDrag = useCallback(() => {
+    const live = liveDragRef.current;
+    liveDragRef.current = null;
+    if (!live || !live.moved) return;
+    const next = live.origSnapshot.map((dr) =>
+      dr.id === live.id ? { ...dr, points: live.points } : dr
+    );
+    actionsRef.current.pushUndoSnapshot(live.origSnapshot);
+    drawingsRef.current = next;
+    actionsRef.current.setRawDrawings(next);
+    saveChartDrawings(marketId, symbol, next);
+  }, [marketId, symbol]);
+
+  // Commit active freehand brush stroke cleanly (single undo snapshot + synchronous persistence + mode exit)
+  const commitLiveBrush = useCallback(() => {
+    const live = liveBrushRef.current;
+    liveBrushRef.current = null;
+    if (!live || live.points.length < 2) return;
+    const act = actionsRef.current;
+    const created: ChartDrawing = {
+      id: live.id,
+      tool: 'brush',
+      color: act.defaultDrawColor,
+      strokeWidth: act.defaultStrokeWidth,
+      points: live.points,
+    };
+    const next = [...live.origSnapshot, created];
+    act.pushUndoSnapshot(live.origSnapshot);
+    drawingsRef.current = next;
+    selectedDrawingIdRef.current = live.id;
+    selectedPointIdxRef.current = null;
+    act.setRawDrawings(next);
+    saveChartDrawings(marketId, symbol, next);
+    act.setSelectedDrawingId(live.id);
+    act.setSelectedPointIdx(null);
+    // Automatically exit brush drawing mode after releasing finger so normal chart interaction resumes
+    act.exitDrawingModeSync();
+  }, [marketId, symbol]);
 
   // Attach non-passive Touch & Wheel listeners for 60fps Pinch-to-Zoom, Kinetic Swipe Pan, Price Scale Drag, SL/TP Drag, & Crosshair Scrub
   useEffect(() => {
@@ -4146,25 +4803,53 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       | 'xscale'
       | 'drag_line'
       | 'drag_drawing'
+      | 'create_2pt'
+      | 'multi_place'
       | 'brush_draw';
 
     let mode: DragMode = 'idle';
     let dragKind: HitRegion['kind'] | null = null;
-    let activeBrushId: string | null = null;
+    let create2PtState: {
+      tool: DrawingToolType;
+      startPt: ChartDrawingPoint;
+      endPt: ChartDrawingPoint;
+      hadPending: boolean;
+      moved: boolean;
+    } | null = null;
+    let multiPlaceState: {
+      tool: DrawingToolType;
+      startPt: ChartDrawingPoint;
+      currentPt: ChartDrawingPoint;
+      startClientX: number;
+      startClientY: number;
+      moved: boolean;
+    } | null = null;
     let dragDrawingState: {
       id: string;
       part: 'handle' | 'body';
       pointIdx: number;
-      startExactBar: number;
-      startPrice: number;
+      startClientX: number;
+      startClientY: number;
+      startStepW: number;
+      scaleX: number;
+      scaleY: number;
+      origPointBar: number;
+      origPointPrice: number;
+      scaleMin: number;
+      scaleMax: number;
+      logMode: boolean;
+      mainPane: PaneRect;
+      stepMs: number;
       origPoints: ChartDrawingPoint[];
       origSnapshot: ChartDrawing[];
-      undoPushed: boolean;
+      wasSelected: boolean;
       moved: boolean;
     } | null = null;
     let startX = 0;
     let startY = 0;
     let startTime = 0;
+    let maxMoveDist = 0;
+    let crosshairMoved = false;
     let startPan = 0;
     let startZoom = 60;
     let startManualMin = 0;
@@ -4172,6 +4857,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     let longPressTimer: ReturnType<typeof setTimeout> | null = null;
     let lastTapTime = 0;
     let lastTapZone: 'plot' | 'yaxis' | 'zigzag' = 'plot';
+    let lastTapX = 0;
+    let lastTapY = 0;
     let velocitySamples: Array<{ t: number; x: number }> = [];
 
     let pinchStartDist = 1;
@@ -4260,6 +4947,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         startX = touch.clientX;
         startY = touch.clientY;
         startTime = performance.now();
+        maxMoveDist = 0;
+        crosshairMoved = false;
         startPan = viewRef.current.panBars;
         startZoom = viewRef.current.zoomBars;
         startManualMin = viewRef.current.manualMin;
@@ -4294,51 +4983,80 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           return;
         }
 
-        // Drawing tool tap / freehand brush drag placement
-        if (actionsRef.current.activeTool === 'brush') {
+        // Drawing tool tap / freehand brush drag / press-and-drag 2-pt Trend Line creation (reads authoritative synchronous ref)
+        const currentTool = activeToolRef.current;
+        if (currentTool === 'brush') {
           e.preventDefault();
-          if (hit.idx !== null && hit.price !== null) {
-            const rawIdx = hit.rawBarIdx;
-            const stepMs = estimateBarStepMs(p.points, p.timeframe);
-            const clampedIdx = clamp(Math.round(rawIdx), 0, p.points.length - 1);
-            const ts =
-              rawIdx >= p.points.length
-                ? p.points[p.points.length - 1].timestamp + (rawIdx - (p.points.length - 1)) * stepMs
-                : p.points[clampedIdx].timestamp;
+          e.stopPropagation();
+          const pt = buildDrawingPointFromClient(touch.clientX, touch.clientY);
+          if (pt) {
             const newId = `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-            activeBrushId = newId;
+            liveBrushRef.current = {
+              id: newId,
+              points: [pt],
+              origSnapshot: drawingsRef.current,
+              moved: false,
+            };
             mode = 'brush_draw';
-            actionsRef.current.setDrawings((prev) => [
-              ...prev,
-              {
-                id: newId,
-                tool: 'brush',
-                color: actionsRef.current.defaultDrawColor,
-                strokeWidth: actionsRef.current.defaultStrokeWidth,
-                points: [{ timestamp: ts, barIdxFallback: rawIdx, price: hit.price! }],
-              },
-            ]);
+            scheduleDraw();
           }
           return;
         }
-        if (actionsRef.current.activeTool !== 'cursor') {
+        if (isTwoPointTool(currentTool)) {
           e.preventDefault();
-          const now = performance.now();
-          if (
-            actionsRef.current.activeTool === 'zigzag' &&
-            actionsRef.current.multiDrawPts.length >= 2 &&
-            now - lastTapTime < 280 &&
-            lastTapZone === 'zigzag'
-          ) {
-            lastTapTime = 0;
-            actionsRef.current.finishZigzagDrawing();
-            mode = 'idle';
-            return;
+          e.stopPropagation();
+          const pt = buildDrawingPointFromClient(touch.clientX, touch.clientY);
+          if (pt) {
+            const existing = pendingDrawPtRef.current;
+            const startPt = existing ?? pt;
+            create2PtState = {
+              tool: currentTool,
+              startPt,
+              endPt: pt,
+              hadPending: Boolean(existing),
+              moved: false,
+            };
+            liveCreateRef.current = {
+              tool: currentTool,
+              startPt,
+              endPt: pt,
+              moved: Boolean(existing),
+            };
+            mode = 'create_2pt';
+            viewRef.current.hoverIdx = null;
+            viewRef.current.hoverRawBarIdx = null;
+            viewRef.current.hoverExactBarIdx = null;
+            viewRef.current.hoverY = null;
+            scheduleDraw();
           }
-          if (actionsRef.current.activeTool === 'zigzag') {
-            lastTapTime = now;
-            lastTapZone = 'zigzag';
+          return;
+        }
+        if (isMultiPointTool(currentTool)) {
+          e.preventDefault();
+          e.stopPropagation();
+          const pt = buildDrawingPointFromClient(touch.clientX, touch.clientY);
+          if (pt) {
+            multiPlaceState = {
+              tool: currentTool,
+              startPt: pt,
+              currentPt: pt,
+              startClientX: touch.clientX,
+              startClientY: touch.clientY,
+              moved: false,
+            };
+            liveMultiPreviewRef.current = pt;
+            mode = 'multi_place';
+            viewRef.current.hoverIdx = null;
+            viewRef.current.hoverRawBarIdx = null;
+            viewRef.current.hoverExactBarIdx = null;
+            viewRef.current.hoverY = null;
+            scheduleDraw();
           }
+          return;
+        }
+        if (currentTool !== 'cursor') {
+          e.preventDefault();
+          e.stopPropagation();
           placeDrawingPoint(touch.clientX, touch.clientY);
           mode = 'idle';
           return;
@@ -4348,13 +5066,43 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         {
           const dHit = hitTestDrawingDetail(touch.clientX, touch.clientY);
           if (dHit && hit.price !== null) {
-            const orig = actionsRef.current.drawings.find((d) => d.id === dHit.id);
+            const orig = drawingsRef.current.find((d) => d.id === dHit.id);
             if (orig) {
               e.preventDefault();
+              e.stopPropagation();
               clearLongPress();
               viewRef.current.hoverIdx = null;
               viewRef.current.hoverRawBarIdx = null;
+              viewRef.current.hoverExactBarIdx = null;
               viewRef.current.hoverY = null;
+              const stepMs = estimateBarStepMs(p.points, p.timeframe);
+              const snap = drawingsRef.current;
+              const origPtsCopy = orig.points.map((pt) => ({ ...pt }));
+              // Promote legacy 2-pt Parallel Channel to 3-pt when grabbing its virtual width handle
+              if (
+                isChannelTool(orig.tool) &&
+                dHit.part === 'handle' &&
+                dHit.pointIdx === 2 &&
+                origPtsCopy.length === 2
+              ) {
+                origPtsCopy.push(
+                  actionsRef.current.synthesizeChannelWidthPoint(origPtsCopy[0], origPtsCopy[1], -38)
+                );
+              }
+              const targetPt =
+                dHit.part === 'handle' && dHit.pointIdx >= 0 && origPtsCopy[dHit.pointIdx]
+                  ? origPtsCopy[dHit.pointIdx]
+                  : origPtsCopy[0];
+              const origPointBar = targetPt ? resolveDrawingBarIndex(targetPt, p.points, stepMs) : hit.exactBarIdx;
+              const origPointPrice = targetPt ? targetPt.price : hit.price;
+              const rect = canvas.getBoundingClientRect();
+              const scaleX = rect.width > 0 ? p.width / rect.width : 1;
+              const scaleY = rect.height > 0 ? p.height / rect.height : 1;
+              const activeZoom = clamp(viewRef.current.zoomBars, Math.min(6, p.points.length), p.points.length);
+              const startStepW = Math.max(0.001, p.plotW / activeZoom);
+              const wasSelected = selectedDrawingIdRef.current === orig.id;
+              selectedDrawingIdRef.current = orig.id;
+              selectedPointIdxRef.current = dHit.part === 'handle' ? dHit.pointIdx : null;
               actionsRef.current.setSelectedDrawingId(orig.id);
               actionsRef.current.setSelectedPointIdx(dHit.part === 'handle' ? dHit.pointIdx : null);
               mode = 'drag_drawing';
@@ -4362,10 +5110,27 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                 id: orig.id,
                 part: dHit.part,
                 pointIdx: dHit.pointIdx,
-                startExactBar: hit.exactBarIdx,
-                startPrice: hit.price,
-                origPoints: orig.points.map((pt) => ({ ...pt })),
-                origSnapshot: actionsRef.current.drawings,
+                startClientX: touch.clientX,
+                startClientY: touch.clientY,
+                startStepW,
+                scaleX,
+                scaleY,
+                origPointBar,
+                origPointPrice,
+                scaleMin: viewRef.current.manualMin,
+                scaleMax: viewRef.current.manualMax,
+                logMode: viewRef.current.logScale && viewRef.current.manualMin > 0,
+                mainPane: { ...p.paneRects.main },
+                stepMs,
+                origPoints: origPtsCopy,
+                origSnapshot: snap,
+                wasSelected,
+                moved: false,
+              };
+              liveDragRef.current = {
+                id: orig.id,
+                points: origPtsCopy,
+                origSnapshot: snap,
                 undoPushed: false,
                 moved: false,
               };
@@ -4380,6 +5145,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           e.preventDefault();
           viewRef.current.hoverIdx = hit.idx;
           viewRef.current.hoverRawBarIdx = hit.rawBarIdx;
+          viewRef.current.hoverExactBarIdx = hit.exactBarIdx;
           viewRef.current.hoverY = hit.y;
           scheduleDraw();
           return;
@@ -4396,6 +5162,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             const h = hitTestCanvas(startX, startY);
             viewRef.current.hoverIdx = h.idx;
             viewRef.current.hoverRawBarIdx = h.rawBarIdx;
+            viewRef.current.hoverExactBarIdx = h.exactBarIdx;
             viewRef.current.hoverY = h.y;
             scheduleDraw();
           }
@@ -4411,6 +5178,15 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
       if (e.touches.length >= 2) {
         e.preventDefault();
+        if (mode === 'drag_drawing') {
+          commitLiveDrag();
+          dragDrawingState = null;
+        } else if (mode === 'brush_draw') {
+          commitLiveBrush();
+        } else if (mode === 'create_2pt') {
+          create2PtState = null;
+          liveCreateRef.current = null;
+        }
         const t1 = e.touches[0];
         const t2 = e.touches[1];
         if (mode !== 'pinch') {
@@ -4447,6 +5223,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         viewRef.current.panBars = nextPan;
         viewRef.current.hoverIdx = null;
         viewRef.current.hoverRawBarIdx = null;
+        viewRef.current.hoverExactBarIdx = null;
         viewRef.current.hoverY = null;
         maybeLoadOlderRef.current();
         scheduleDraw();
@@ -4457,6 +5234,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         const touch = e.touches[0];
         const dx = touch.clientX - startX;
         const dy = touch.clientY - startY;
+        const moveDist = Math.hypot(dx, dy);
+        if (moveDist > maxMoveDist) maxMoveDist = moveDist;
 
         if (mode === 'drag_line' && dragKind) {
           e.preventDefault();
@@ -4483,66 +5262,105 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           return;
         }
 
-        if (mode === 'brush_draw' && activeBrushId) {
+        if (mode === 'create_2pt' && create2PtState) {
           e.preventDefault();
-          const h = hitTestCanvas(touch.clientX, touch.clientY);
-          if (h.price !== null && Number.isFinite(h.price) && h.price > 0 && p.points.length > 0) {
-            const rawIdx = h.rawBarIdx;
-            const stepMs = estimateBarStepMs(p.points, p.timeframe);
-            const clampedIdx = clamp(Math.round(rawIdx), 0, p.points.length - 1);
-            const ts =
-              rawIdx >= p.points.length
-                ? p.points[p.points.length - 1].timestamp + (rawIdx - (p.points.length - 1)) * stepMs
-                : p.points[clampedIdx].timestamp;
-            const targetId = activeBrushId;
-            setDrawings((prev) =>
-              prev.map((dr) => {
-                if (dr.id !== targetId) return dr;
-                const last = dr.points[dr.points.length - 1];
-                if (last && Math.abs(last.barIdxFallback - rawIdx) < 0.08 && Math.abs(last.price - h.price!) < (h.price! * 0.0005)) {
-                  return dr;
-                }
-                return {
-                  ...dr,
-                  points: [...dr.points, { timestamp: ts, barIdxFallback: rawIdx, price: h.price! }],
-                };
-              })
-            );
+          e.stopPropagation();
+          const pt = buildDrawingPointFromClient(touch.clientX, touch.clientY);
+          if (pt) {
+            // Require >= 22px drag on mobile so normal thumb tap wobble stays in reliable Tap-Tap mode
+            if (!create2PtState.moved && Math.hypot(dx, dy) >= 22) {
+              create2PtState.moved = true;
+            }
+            create2PtState.endPt = pt;
+            liveCreateRef.current = {
+              tool: create2PtState.tool,
+              startPt: create2PtState.startPt,
+              endPt: pt,
+              moved: create2PtState.moved || create2PtState.hadPending,
+            };
+            scheduleDraw();
+          }
+          return;
+        }
+
+        if (mode === 'multi_place' && multiPlaceState) {
+          e.preventDefault();
+          e.stopPropagation();
+          const pt = buildDrawingPointFromClient(touch.clientX, touch.clientY);
+          if (pt) {
+            // Generous 22px thumb-tap threshold on Android so normal taps never falsely flip to drag
+            const dragThreshold = isChannelTool(multiPlaceState.tool) ? 24 : 22;
+            if (!multiPlaceState.moved && Math.hypot(dx, dy) >= dragThreshold) {
+              multiPlaceState.moved = true;
+            }
+            multiPlaceState.currentPt = pt;
+            liveMultiPreviewRef.current = pt;
+            scheduleDraw();
+          }
+          return;
+        }
+
+        if (mode === 'brush_draw' && liveBrushRef.current) {
+          e.preventDefault();
+          e.stopPropagation();
+          const pt = buildDrawingPointFromClient(touch.clientX, touch.clientY);
+          if (pt) {
+            const pts = liveBrushRef.current.points;
+            const last = pts[pts.length - 1];
+            if (
+              !last ||
+              Math.abs(last.barIdxFallback - pt.barIdxFallback) >= 0.08 ||
+              Math.abs(last.price - pt.price) >= pt.price * 0.0005
+            ) {
+              pts.push(pt);
+              liveBrushRef.current.moved = true;
+              scheduleDraw();
+            }
           }
           return;
         }
 
         if (mode === 'drag_drawing' && dragDrawingState) {
           e.preventDefault();
-          if (!dragDrawingState.moved && Math.hypot(dx, dy) < 2) {
+          e.stopPropagation();
+          const st = dragDrawingState;
+          const moveDx = (touch.clientX - st.startClientX) * st.scaleX;
+          const moveDy = (touch.clientY - st.startClientY) * st.scaleY;
+          if (!st.moved && Math.hypot(moveDx, moveDy) < 2) {
             return;
           }
-          const h = hitTestCanvas(touch.clientX, touch.clientY);
-          if (h.price !== null && Number.isFinite(h.price) && h.price > 0 && p.points.length > 0) {
-            const st = dragDrawingState;
-            if (!st.undoPushed) {
-              actionsRef.current.pushUndoSnapshot(st.origSnapshot);
-              st.undoPushed = true;
-            }
+          if (p.points.length > 0) {
             st.moved = true;
-            const dBar = h.exactBarIdx - st.startExactBar;
-            const dPrice = h.price - st.startPrice;
-            const stepMs = estimateBarStepMs(p.points, p.timeframe);
-            actionsRef.current.setRawDrawings((prev) =>
-              prev.map((dr) => {
-                if (dr.id !== st.id) return dr;
-                if (st.part === 'handle' && st.pointIdx >= 0 && st.origPoints[st.pointIdx]) {
-                  return {
-                    ...dr,
-                    points: moveDrawingPointAt(st.origPoints, st.pointIdx, h.exactBarIdx, h.price!, p.points, stepMs),
-                  };
-                }
-                return {
-                  ...dr,
-                  points: translateDrawingPoints(st.origPoints, dBar, dPrice, p.points, stepMs),
-                };
-              })
-            );
+            const dBar = moveDx / st.startStepW;
+            const shiftPriceFn = (origPrice: number) => {
+              const origY = mapPriceToY(origPrice, st.scaleMin, st.scaleMax, st.mainPane, st.logMode);
+              return mapYToPrice(origY + moveDy, st.scaleMin, st.scaleMax, st.mainPane, st.logMode);
+            };
+            const nextPoints =
+              st.part === 'handle' && st.pointIdx >= 0 && st.origPoints[st.pointIdx]
+                ? moveDrawingPointAt(
+                    st.origPoints,
+                    st.pointIdx,
+                    st.origPointBar + dBar,
+                    shiftPriceFn(st.origPointPrice),
+                    p.points,
+                    st.stepMs
+                  )
+                : translateDrawingPointsWithYMapper(
+                    st.origPoints,
+                    dBar,
+                    shiftPriceFn,
+                    p.points,
+                    st.stepMs
+                  );
+            liveDragRef.current = {
+              id: st.id,
+              points: nextPoints,
+              origSnapshot: st.origSnapshot,
+              undoPushed: false,
+              moved: true,
+            };
+            scheduleDraw();
           }
           return;
         }
@@ -4573,6 +5391,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
               mode = 'pan';
               viewRef.current.hoverIdx = null;
               viewRef.current.hoverRawBarIdx = null;
+              viewRef.current.hoverExactBarIdx = null;
               viewRef.current.hoverY = null;
             } else {
               mode = 'scroll-y';
@@ -4613,9 +5432,11 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           scheduleDraw();
         } else if (mode === 'crosshair') {
           e.preventDefault();
+          if (Math.hypot(dx, dy) > 8) crosshairMoved = true;
           const h = hitTestCanvas(touch.clientX, touch.clientY);
           viewRef.current.hoverIdx = h.idx;
           viewRef.current.hoverRawBarIdx = h.rawBarIdx;
+          viewRef.current.hoverExactBarIdx = h.exactBarIdx;
           viewRef.current.hoverY = h.y;
           scheduleDraw();
         }
@@ -4639,19 +5460,150 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         return;
       }
 
-      if (mode === 'brush_draw') {
-        if (activeBrushId) actionsRef.current.setSelectedDrawingId(activeBrushId);
-        activeBrushId = null;
+      if (mode === 'create_2pt' && create2PtState) {
+        const st = create2PtState;
+        create2PtState = null;
+        liveCreateRef.current = null;
+        if (st.hadPending || st.moved) {
+          const activeZoom = clamp(viewRef.current.zoomBars, Math.min(6, N), N);
+          const stepW = N > 0 ? p.plotW / activeZoom : 1;
+          const stepMs = estimateBarStepMs(p.points, p.timeframe);
+          const dxPx = (resolveDrawingBarIndex(st.endPt, p.points, stepMs) - resolveDrawingBarIndex(st.startPt, p.points, stepMs)) * stepW;
+          const logMode = viewRef.current.logScale && viewRef.current.manualMin > 0;
+          const dyPx =
+            mapPriceToY(st.endPt.price, viewRef.current.manualMin, viewRef.current.manualMax, p.paneRects.main, logMode) -
+            mapPriceToY(st.startPt.price, viewRef.current.manualMin, viewRef.current.manualMax, p.paneRects.main, logMode);
+          // Prevent accidental double-tap on Point 1 from committing an invisible zero-length line
+          if (Math.hypot(dxPx, dyPx) < 6) {
+            pendingDrawPtRef.current = st.startPt;
+            actionsRef.current.setPendingDrawPt(st.startPt);
+          } else {
+            commitTwoPointDrawing(st.tool, st.startPt, st.endPt);
+          }
+        } else {
+          pendingDrawPtRef.current = st.startPt;
+          actionsRef.current.setPendingDrawPt(st.startPt);
+        }
         mode = 'idle';
+        scheduleDraw();
+        return;
+      }
+
+      if (mode === 'multi_place' && multiPlaceState) {
+        const st = multiPlaceState;
+        multiPlaceState = null;
+        liveMultiPreviewRef.current = null;
+        const pts = multiDrawPtsRef.current;
+        const activeZoom = clamp(viewRef.current.zoomBars, Math.min(6, N), N);
+        const stepW = N > 0 ? p.plotW / activeZoom : 1;
+        const stepMs = estimateBarStepMs(p.points, p.timeframe);
+        const logMode = viewRef.current.logScale && viewRef.current.manualMin > 0;
+        const pxDist = (a: ChartDrawingPoint, b: ChartDrawingPoint) => {
+          const dxPx = (resolveDrawingBarIndex(b, p.points, stepMs) - resolveDrawingBarIndex(a, p.points, stepMs)) * stepW;
+          const dyPx =
+            mapPriceToY(b.price, viewRef.current.manualMin, viewRef.current.manualMax, p.paneRects.main, logMode) -
+            mapPriceToY(a.price, viewRef.current.manualMin, viewRef.current.manualMax, p.paneRects.main, logMode);
+          return Math.hypot(dxPx, dyPx);
+        };
+        if (st.tool === 'zigzag') {
+          const now = performance.now();
+          const lastPt = pts[pts.length - 1];
+          const tappedLastPt =
+            !st.moved && pts.length >= 2 && Boolean(lastPt) && pxDist(lastPt, st.startPt) < 28;
+          const isDoubleTap =
+            !st.moved &&
+            pts.length >= 2 &&
+            now - lastTapTime < 650 &&
+            lastTapZone === 'zigzag' &&
+            Math.hypot(st.startClientX - lastTapX, st.startClientY - lastTapY) < 48;
+          if (tappedLastPt || isDoubleTap) {
+            lastTapTime = 0;
+            actionsRef.current.finishZigzagDrawing();
+          } else {
+            const nextPt = st.moved ? st.currentPt : st.startPt;
+            if (!lastPt || pxDist(lastPt, nextPt) >= 4) {
+              actionsRef.current.setMultiDrawPtsSync([...pts, nextPt]);
+            }
+            lastTapTime = now;
+            lastTapZone = 'zigzag';
+            lastTapX = st.startClientX;
+            lastTapY = st.startClientY;
+          }
+        } else if (isChannelTool(st.tool)) {
+          if (pts.length === 0) {
+            if (st.moved && pxDist(st.startPt, st.currentPt) >= 8) {
+              actionsRef.current.setMultiDrawPtsSync([st.startPt, st.currentPt]);
+            } else {
+              actionsRef.current.setMultiDrawPtsSync([st.startPt]);
+            }
+          } else if (pts.length === 1) {
+            const pt2 = st.moved ? st.currentPt : st.startPt;
+            if (pxDist(pts[0], pt2) >= 6) {
+              actionsRef.current.setMultiDrawPtsSync([pts[0], pt2]);
+            }
+          } else {
+            const pt3 = st.moved ? st.currentPt : st.startPt;
+            actionsRef.current.finishChannelDrawing([pts[0], pts[1], pt3], st.tool);
+          }
+        }
+        // Clear hover coordinates so the line freezes cleanly at the last placed vertex with no forward rubber-band
+        if (!crosshairLockedRef.current) {
+          viewRef.current.hoverIdx = null;
+          viewRef.current.hoverRawBarIdx = null;
+          viewRef.current.hoverExactBarIdx = null;
+          viewRef.current.hoverY = null;
+        }
+        mode = 'idle';
+        scheduleDraw();
+        return;
+      }
+
+      if (mode === 'brush_draw') {
+        commitLiveBrush();
+        mode = 'idle';
+        scheduleDraw();
         return;
       }
 
       if (mode === 'drag_drawing') {
-        if (dragDrawingState?.moved) {
-          saveChartDrawings(marketId, symbol, actionsRef.current.drawings);
+        const st = dragDrawingState;
+        dragDrawingState = null;
+        commitLiveDrag();
+        // Clean tap on an already-selected drawing deselects it (hides handles & edit bar) while keeping the line on the chart
+        if (
+          st &&
+          !st.moved &&
+          st.wasSelected &&
+          st.part === 'body' &&
+          performance.now() - startTime < 450
+        ) {
+          selectedDrawingIdRef.current = null;
+          selectedPointIdxRef.current = null;
+          actionsRef.current.setSelectedDrawingId(null);
+          actionsRef.current.setSelectedPointIdx(null);
+          viewRef.current.hoverIdx = null;
+          viewRef.current.hoverRawBarIdx = null;
+          viewRef.current.hoverExactBarIdx = null;
+          viewRef.current.hoverY = null;
         }
         mode = 'idle';
-        dragDrawingState = null;
+        scheduleDraw();
+        return;
+      }
+
+      if (mode === 'crosshair') {
+        // Simple tap while crosshair is visible/locked dismisses crosshair back to clean chart (drawings stay intact)
+        if (!crosshairMoved && performance.now() - startTime < 450) {
+          viewRef.current.hoverIdx = null;
+          viewRef.current.hoverRawBarIdx = null;
+          viewRef.current.hoverExactBarIdx = null;
+          viewRef.current.hoverY = null;
+          if (crosshairLockedRef.current) {
+            actionsRef.current.setCrosshairLocked(false);
+          }
+          scheduleDraw();
+        }
+        mode = 'idle';
         return;
       }
 
@@ -4681,7 +5633,12 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           return;
         }
 
-        if (mode === 'pan' && N > 0) {
+        const isCleanTap =
+          N > 0 &&
+          performance.now() - startTime < 450 &&
+          (mode === 'undecided' || ((mode === 'pan' || mode === 'scroll-y') && maxMoveDist < 12));
+
+        if (mode === 'pan' && N > 0 && !isCleanTap) {
           const now = performance.now();
           const recent = velocitySamples.filter((s) => now - s.t <= 95);
           if (recent.length >= 2) {
@@ -4694,71 +5651,88 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
               if (Math.abs(vxBarsPerMs) > 0.004) startInertia(vxBarsPerMs);
             }
           }
-        } else if (mode === 'undecided' && N > 0) {
+        } else if (isCleanTap) {
           const now = performance.now();
-          if (now - startTime < 260) {
-            const hadSelectedDrawing = actionsRef.current.selectedDrawingId !== null;
-            const hadCrosshair =
-              viewRef.current.hoverIdx !== null ||
-              viewRef.current.hoverRawBarIdx !== null ||
-              viewRef.current.hoverY !== null;
+          const hadSelectedDrawing = selectedDrawingIdRef.current !== null;
+          const hadCrosshair =
+            viewRef.current.hoverIdx !== null ||
+            viewRef.current.hoverRawBarIdx !== null ||
+            viewRef.current.hoverY !== null;
 
-            // Check drawing selection first
-            const dHit = hitTestDrawingDetail(startX, startY);
-            if (dHit !== null) {
-              if (actionsRef.current.selectedDrawingId === dHit.id && dHit.part === 'body') {
-                actionsRef.current.setSelectedDrawingId(null);
-                actionsRef.current.setSelectedPointIdx(null);
-              } else {
-                actionsRef.current.setSelectedDrawingId(dHit.id);
-                actionsRef.current.setSelectedPointIdx(dHit.part === 'handle' ? dHit.pointIdx : null);
-              }
-              viewRef.current.hoverIdx = null;
-              viewRef.current.hoverRawBarIdx = null;
-              viewRef.current.hoverY = null;
-              scheduleDraw();
-              mode = 'idle';
-              return;
-            }
-
-            if (hadSelectedDrawing) {
+          // Tapping outside a selected drawing ALWAYS dismisses selection handles & edit bar while keeping every line on the chart
+          const dHit = hitTestDrawingDetail(startX, startY);
+          if (dHit !== null) {
+            if (selectedDrawingIdRef.current === dHit.id && dHit.part === 'body') {
+              selectedDrawingIdRef.current = null;
+              selectedPointIdxRef.current = null;
               actionsRef.current.setSelectedDrawingId(null);
               actionsRef.current.setSelectedPointIdx(null);
-              viewRef.current.hoverIdx = null;
-              viewRef.current.hoverRawBarIdx = null;
-              viewRef.current.hoverY = null;
-              scheduleDraw();
-              mode = 'idle';
-              return;
-            }
-
-            if (now - lastTapTime < 280 && lastTapZone === 'plot') {
-              lastTapTime = 0;
-              const nextZoom = Math.min(Math.max(N, 12), isFullscreenRef.current ? 75 : 70);
-              viewRef.current.zoomBars = nextZoom;
-              viewRef.current.panBars = -getDefaultRightOffset(nextZoom);
-              viewRef.current.hoverIdx = null;
-              viewRef.current.hoverRawBarIdx = null;
-              viewRef.current.hoverY = null;
-              actionsRef.current.setAutoScaleY(true);
-              viewRef.current.autoScaleY = true;
-              scheduleDraw();
             } else {
-              lastTapTime = now;
-              lastTapZone = 'plot';
-              // Second tap anywhere on the plot immediately dismisses crosshair back to clean chart
-              if (hadCrosshair) {
-                viewRef.current.hoverIdx = null;
-                viewRef.current.hoverRawBarIdx = null;
-                viewRef.current.hoverY = null;
-              } else {
-                const h = hitTestCanvas(startX, startY);
-                viewRef.current.hoverIdx = h.idx;
-                viewRef.current.hoverRawBarIdx = h.rawBarIdx;
-                viewRef.current.hoverY = h.y;
-              }
-              scheduleDraw();
+              selectedDrawingIdRef.current = dHit.id;
+              selectedPointIdxRef.current = dHit.part === 'handle' ? dHit.pointIdx : null;
+              actionsRef.current.setSelectedDrawingId(dHit.id);
+              actionsRef.current.setSelectedPointIdx(dHit.part === 'handle' ? dHit.pointIdx : null);
             }
+            viewRef.current.hoverIdx = null;
+            viewRef.current.hoverRawBarIdx = null;
+            viewRef.current.hoverExactBarIdx = null;
+            viewRef.current.hoverY = null;
+            scheduleDraw();
+            mode = 'idle';
+            return;
+          }
+
+          if (hadSelectedDrawing) {
+            selectedDrawingIdRef.current = null;
+            selectedPointIdxRef.current = null;
+            actionsRef.current.setSelectedDrawingId(null);
+            actionsRef.current.setSelectedPointIdx(null);
+            viewRef.current.hoverIdx = null;
+            viewRef.current.hoverRawBarIdx = null;
+            viewRef.current.hoverExactBarIdx = null;
+            viewRef.current.hoverY = null;
+            lastTapTime = 0;
+            scheduleDraw();
+            mode = 'idle';
+            return;
+          }
+
+          if (hadCrosshair) {
+            // Second tap anywhere on the plot immediately dismisses crosshair back to clean chart (never resets zoom or deletes lines)
+            viewRef.current.hoverIdx = null;
+            viewRef.current.hoverRawBarIdx = null;
+            viewRef.current.hoverExactBarIdx = null;
+            viewRef.current.hoverY = null;
+            if (crosshairLockedRef.current) {
+              actionsRef.current.setCrosshairLocked(false);
+            }
+            lastTapTime = 0;
+            scheduleDraw();
+            mode = 'idle';
+            return;
+          }
+
+          if (now - lastTapTime < 280 && lastTapZone === 'plot') {
+            lastTapTime = 0;
+            const nextZoom = Math.min(Math.max(N, 12), isFullscreenRef.current ? 75 : 70);
+            viewRef.current.zoomBars = nextZoom;
+            viewRef.current.panBars = -getDefaultRightOffset(nextZoom);
+            viewRef.current.hoverIdx = null;
+            viewRef.current.hoverRawBarIdx = null;
+            viewRef.current.hoverExactBarIdx = null;
+            viewRef.current.hoverY = null;
+            actionsRef.current.setAutoScaleY(true);
+            viewRef.current.autoScaleY = true;
+            scheduleDraw();
+          } else {
+            lastTapTime = now;
+            lastTapZone = 'plot';
+            const h = hitTestCanvas(startX, startY);
+            viewRef.current.hoverIdx = h.idx;
+            viewRef.current.hoverRawBarIdx = h.rawBarIdx;
+            viewRef.current.hoverExactBarIdx = h.exactBarIdx;
+            viewRef.current.hoverY = h.y;
+            scheduleDraw();
           }
         }
         mode = 'idle';
@@ -4808,16 +5782,25 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     const onTouchCancel = () => {
       lastTouchTsRef.current = performance.now();
       clearLongPress();
+      if (mode === 'drag_drawing') {
+        commitLiveDrag();
+      } else if (mode === 'brush_draw') {
+        commitLiveBrush();
+      }
+      liveCreateRef.current = null;
+      liveMultiPreviewRef.current = null;
+      create2PtState = null;
+      multiPlaceState = null;
       mode = 'idle';
       dragKind = null;
       dragDrawingState = null;
-      activeBrushId = null;
       if (!crosshairLockedRef.current && !actionsRef.current.priceMarkerMode) {
         viewRef.current.hoverIdx = null;
         viewRef.current.hoverRawBarIdx = null;
+        viewRef.current.hoverExactBarIdx = null;
         viewRef.current.hoverY = null;
-        scheduleDraw();
       }
+      scheduleDraw();
     };
 
     canvas.addEventListener('touchstart', onTouchStart, { passive: false });
@@ -4834,22 +5817,58 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       canvas.removeEventListener('touchcancel', onTouchCancel);
       canvas.removeEventListener('wheel', onWheel);
     };
-  }, [hasCanvas, isFullscreen, marketId, symbol, hitTestCanvas, scheduleDraw, stopInertia, placeDrawingPoint, hitTestDrawingDetail]);
+  }, [
+    hasCanvas,
+    isFullscreen,
+    marketId,
+    symbol,
+    hitTestCanvas,
+    scheduleDraw,
+    stopInertia,
+    placeDrawingPoint,
+    buildDrawingPointFromClient,
+    commitTwoPointDrawing,
+    commitLiveDrag,
+    commitLiveBrush,
+    hitTestDrawingDetail,
+    mapPriceToY,
+    mapYToPrice,
+  ]);
 
   // Desktop mouse interactions: Pan, Price Scale drag, Time Scale drag, Draggable SL/TP/Entry lines, & Drawings
   const mouseDragRef = useRef<{
-    mode: 'none' | 'pan' | 'yscale' | 'xscale' | 'drag_line' | 'drag_drawing' | 'brush_draw';
+    mode: 'none' | 'pan' | 'yscale' | 'xscale' | 'drag_line' | 'drag_drawing' | 'create_2pt' | 'multi_place' | 'brush_draw';
     dragKind: HitRegion['kind'] | null;
-    brushId?: string;
+    create2Pt?: {
+      tool: DrawingToolType;
+      startPt: ChartDrawingPoint;
+      endPt: ChartDrawingPoint;
+      hadPending: boolean;
+      moved: boolean;
+    };
+    multiPlace?: {
+      tool: DrawingToolType;
+      startPt: ChartDrawingPoint;
+      currentPt: ChartDrawingPoint;
+      moved: boolean;
+    };
     dragDrawing?: {
       id: string;
       part: 'handle' | 'body';
       pointIdx: number;
-      startExactBar: number;
-      startPrice: number;
+      startStepW: number;
+      scaleX: number;
+      scaleY: number;
+      origPointBar: number;
+      origPointPrice: number;
+      scaleMin: number;
+      scaleMax: number;
+      logMode: boolean;
+      mainPane: PaneRect;
+      stepMs: number;
       origPoints: ChartDrawingPoint[];
       origSnapshot: ChartDrawing[];
-      undoPushed: boolean;
+      wasSelected: boolean;
     };
     startX: number;
     startY: number;
@@ -4871,6 +5890,333 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     moved: false,
     samples: [],
   });
+
+  const handleMouseMoveRef = useRef<(clientX: number, clientY: number) => void>(() => {});
+  const handleMouseUpRef = useRef<(clientX: number, clientY: number) => void>(() => {});
+
+  const processMouseMove = (clientX: number, clientY: number) => {
+    if (points.length === 0) return;
+    const md = mouseDragRef.current;
+
+    if (md.mode === 'drag_line' && md.dragKind) {
+      md.moved = true;
+      const h = hitTestCanvas(clientX, clientY);
+      if (h.price !== null && Number.isFinite(h.price) && h.price > 0) {
+        if (md.dragKind === 'draft_entry') {
+          setDraftOrder((prev) => ({ ...prev, orderType: 'LIMIT', entryPriceChart: h.price! }));
+        } else if (md.dragKind === 'draft_sl') {
+          setDraftOrder((prev) => ({ ...prev, slPriceChart: h.price! }));
+        } else if (md.dragKind === 'draft_tp') {
+          setDraftOrder((prev) => ({ ...prev, tpPriceChart: h.price! }));
+        } else if (md.dragKind === 'pos_sl') {
+          viewRef.current.dragSlChart = h.price;
+          scheduleDraw();
+        } else if (md.dragKind === 'pos_tp') {
+          viewRef.current.dragTpChart = h.price;
+          scheduleDraw();
+        }
+      }
+      return;
+    }
+
+    if (md.mode === 'create_2pt' && md.create2Pt) {
+      const pt = buildDrawingPointFromClient(clientX, clientY);
+      if (pt) {
+        if (!md.create2Pt.moved && Math.hypot(clientX - md.startX, clientY - md.startY) >= 12) {
+          md.create2Pt.moved = true;
+        }
+        md.create2Pt.endPt = pt;
+        md.moved = md.create2Pt.moved;
+        liveCreateRef.current = {
+          tool: md.create2Pt.tool,
+          startPt: md.create2Pt.startPt,
+          endPt: pt,
+          moved: md.create2Pt.moved || md.create2Pt.hadPending,
+        };
+        scheduleDraw();
+      }
+      return;
+    }
+
+    if (md.mode === 'multi_place' && md.multiPlace) {
+      const pt = buildDrawingPointFromClient(clientX, clientY);
+      if (pt) {
+        if (!md.multiPlace.moved && Math.hypot(clientX - md.startX, clientY - md.startY) >= 12) {
+          md.multiPlace.moved = true;
+        }
+        md.multiPlace.currentPt = pt;
+        md.moved = md.multiPlace.moved;
+        liveMultiPreviewRef.current = pt;
+        scheduleDraw();
+      }
+      return;
+    }
+
+    if (md.mode === 'brush_draw' && liveBrushRef.current) {
+      md.moved = true;
+      const pt = buildDrawingPointFromClient(clientX, clientY);
+      if (pt) {
+        const pts = liveBrushRef.current.points;
+        const last = pts[pts.length - 1];
+        if (
+          !last ||
+          Math.abs(last.barIdxFallback - pt.barIdxFallback) >= 0.08 ||
+          Math.abs(last.price - pt.price) >= pt.price * 0.0005
+        ) {
+          pts.push(pt);
+          liveBrushRef.current.moved = true;
+          scheduleDraw();
+        }
+      }
+      return;
+    }
+
+    if (md.mode === 'drag_drawing' && md.dragDrawing) {
+      const st = md.dragDrawing;
+      const moveDx = (clientX - md.startX) * st.scaleX;
+      const moveDy = (clientY - md.startY) * st.scaleY;
+      if (!md.moved && Math.hypot(moveDx, moveDy) < 2) {
+        return;
+      }
+      if (points.length > 0) {
+        md.moved = true;
+        const dBar = moveDx / st.startStepW;
+        const shiftPriceFn = (origPrice: number) => {
+          const origY = mapPriceToY(origPrice, st.scaleMin, st.scaleMax, st.mainPane, st.logMode);
+          return mapYToPrice(origY + moveDy, st.scaleMin, st.scaleMax, st.mainPane, st.logMode);
+        };
+        const nextPoints =
+          st.part === 'handle' && st.pointIdx >= 0 && st.origPoints[st.pointIdx]
+            ? moveDrawingPointAt(
+                st.origPoints,
+                st.pointIdx,
+                st.origPointBar + dBar,
+                shiftPriceFn(st.origPointPrice),
+                points,
+                st.stepMs
+              )
+            : translateDrawingPointsWithYMapper(
+                st.origPoints,
+                dBar,
+                shiftPriceFn,
+                points,
+                st.stepMs
+              );
+        liveDragRef.current = {
+          id: st.id,
+          points: nextPoints,
+          origSnapshot: st.origSnapshot,
+          undoPushed: false,
+          moved: true,
+        };
+        scheduleDraw();
+      }
+      return;
+    }
+
+    if (md.mode === 'yscale') {
+      md.moved = true;
+      const dy = clientY - md.startY;
+      const factor = clamp(Math.exp(dy * 0.006), 0.25, 4.5);
+      const mid = (md.startManualMin + md.startManualMax) / 2;
+      const half = Math.max(1e-8, ((md.startManualMax - md.startManualMin) / 2) * factor);
+      viewRef.current.manualMin = mid - half;
+      viewRef.current.manualMax = mid + half;
+      scheduleDraw();
+      return;
+    }
+
+    if (md.mode === 'xscale') {
+      md.moved = true;
+      const dx = clientX - md.startX;
+      const factor = clamp(Math.exp(-dx * 0.006), 0.2, 5);
+      viewRef.current.zoomBars = clamp(md.startZoom * factor, Math.min(8, points.length), points.length);
+      scheduleDraw();
+      return;
+    }
+
+    if (md.mode === 'pan') {
+      const dx = clientX - md.startX;
+      const dy = clientY - md.startY;
+      if (Math.hypot(dx, dy) > 3) md.moved = true;
+      if (md.moved && plotW > 0) {
+        const stepW = plotW / Math.max(1, viewRef.current.zoomBars);
+        const maxPan = Math.max(0, points.length - viewRef.current.zoomBars);
+        const minPan = getMinPanBars(viewRef.current.zoomBars);
+        const nextPan = clamp(md.startPan + dx / stepW, minPan, maxPan);
+        viewRef.current.panBars = nextPan;
+        if (md.startManualMax > md.startManualMin) {
+          if (viewRef.current.autoScaleY && Math.abs(dy) > 10) {
+            viewRef.current.autoScaleY = false;
+            setAutoScaleY(false);
+          }
+          if (!viewRef.current.autoScaleY) {
+            const pSpan = md.startManualMax - md.startManualMin;
+            const pShift = (dy / Math.max(1, paneRects.main.height)) * pSpan;
+            viewRef.current.manualMin = md.startManualMin + pShift;
+            viewRef.current.manualMax = md.startManualMax + pShift;
+          }
+        }
+        if (nextPan >= maxPan - 16) maybeLoadOlderRef.current();
+        const now = performance.now();
+        md.samples.push({ t: now, x: clientX });
+        md.samples = md.samples.filter((s) => now - s.t <= 95);
+      }
+    }
+
+    const hit = hitTestCanvas(clientX, clientY);
+    viewRef.current.hoverIdx = hit.idx;
+    viewRef.current.hoverRawBarIdx = hit.rawBarIdx;
+    viewRef.current.hoverExactBarIdx = hit.exactBarIdx;
+    viewRef.current.hoverY = hit.y;
+    scheduleDraw();
+  };
+
+  const processMouseUp = (clientX: number, clientY: number) => {
+    const md = mouseDragRef.current;
+    if (md.mode === 'none') return;
+
+    if (md.mode === 'drag_line' && md.dragKind) {
+      if (md.dragKind === 'pos_sl' && viewRef.current.dragSlChart !== null) {
+        void commitPositionSlTpDrag('pos_sl', viewRef.current.dragSlChart);
+      } else if (md.dragKind === 'pos_tp' && viewRef.current.dragTpChart !== null) {
+        void commitPositionSlTpDrag('pos_tp', viewRef.current.dragTpChart);
+      }
+    } else if (md.mode === 'create_2pt' && md.create2Pt) {
+      const st = md.create2Pt;
+      liveCreateRef.current = null;
+      if (st.hadPending || st.moved) {
+        const activeZoom = clamp(viewRef.current.zoomBars, Math.min(6, points.length), points.length);
+        const stepW = points.length > 0 ? plotW / activeZoom : 1;
+        const stepMs = estimateBarStepMs(points, timeframe);
+        const dxPx = (resolveDrawingBarIndex(st.endPt, points, stepMs) - resolveDrawingBarIndex(st.startPt, points, stepMs)) * stepW;
+        const logMode = viewRef.current.logScale && viewRef.current.manualMin > 0;
+        const dyPx =
+          mapPriceToY(st.endPt.price, viewRef.current.manualMin, viewRef.current.manualMax, paneRects.main, logMode) -
+          mapPriceToY(st.startPt.price, viewRef.current.manualMin, viewRef.current.manualMax, paneRects.main, logMode);
+        if (Math.hypot(dxPx, dyPx) < 6) {
+          pendingDrawPtRef.current = st.startPt;
+          setPendingDrawPt(st.startPt);
+        } else {
+          commitTwoPointDrawing(st.tool, st.startPt, st.endPt);
+        }
+      } else {
+        pendingDrawPtRef.current = st.startPt;
+        setPendingDrawPt(st.startPt);
+      }
+      scheduleDraw();
+    } else if (md.mode === 'multi_place' && md.multiPlace) {
+      const st = md.multiPlace;
+      liveMultiPreviewRef.current = null;
+      const pts = multiDrawPtsRef.current;
+      const activeZoom = clamp(viewRef.current.zoomBars, Math.min(6, points.length), points.length);
+      const stepW = points.length > 0 ? plotW / activeZoom : 1;
+      const stepMs = estimateBarStepMs(points, timeframe);
+      const logMode = viewRef.current.logScale && viewRef.current.manualMin > 0;
+      const pxDist = (a: ChartDrawingPoint, b: ChartDrawingPoint) => {
+        const dxPx = (resolveDrawingBarIndex(b, points, stepMs) - resolveDrawingBarIndex(a, points, stepMs)) * stepW;
+        const dyPx =
+          mapPriceToY(b.price, viewRef.current.manualMin, viewRef.current.manualMax, paneRects.main, logMode) -
+          mapPriceToY(a.price, viewRef.current.manualMin, viewRef.current.manualMax, paneRects.main, logMode);
+        return Math.hypot(dxPx, dyPx);
+      };
+      if (st.tool === 'zigzag') {
+        const lastPt = pts[pts.length - 1];
+        if (!st.moved && pts.length >= 2 && lastPt && pxDist(lastPt, st.startPt) < 20) {
+          finishZigzagDrawing();
+        } else {
+          const nextPt = st.moved ? st.currentPt : st.startPt;
+          if (!lastPt || pxDist(lastPt, nextPt) >= 4) {
+            setMultiDrawPtsSync([...pts, nextPt]);
+          }
+        }
+      } else if (isChannelTool(st.tool)) {
+        if (pts.length === 0) {
+          if (st.moved && pxDist(st.startPt, st.currentPt) >= 8) {
+            setMultiDrawPtsSync([st.startPt, st.currentPt]);
+          } else {
+            setMultiDrawPtsSync([st.startPt]);
+          }
+        } else if (pts.length === 1) {
+          const pt2 = st.moved ? st.currentPt : st.startPt;
+          if (pxDist(pts[0], pt2) >= 6) {
+            setMultiDrawPtsSync([pts[0], pt2]);
+          }
+        } else {
+          const pt3 = st.moved ? st.currentPt : st.startPt;
+          finishChannelDrawing([pts[0], pts[1], pt3], st.tool);
+        }
+      }
+      scheduleDraw();
+    } else if (md.mode === 'pan') {
+      if (md.moved && points.length > 0) {
+        const now = performance.now();
+        const recent = md.samples.filter((s) => now - s.t <= 95);
+        if (recent.length >= 2) {
+          const first = recent[0];
+          const last = recent[recent.length - 1];
+          const dt = last.t - first.t;
+          if (dt > 8) {
+            const stepW = plotW / Math.max(1, viewRef.current.zoomBars);
+            const vxBarsPerMs = (last.x - first.x) / dt / Math.max(1, stepW);
+            if (Math.abs(vxBarsPerMs) > 0.004) startInertia(vxBarsPerMs);
+          }
+        }
+      } else if (!md.moved) {
+        const dHit = hitTestDrawingDetail(clientX, clientY);
+        const nextSelId = dHit ? dHit.id : null;
+        const nextSelPt = dHit && dHit.part === 'handle' ? dHit.pointIdx : null;
+        selectedDrawingIdRef.current = nextSelId;
+        selectedPointIdxRef.current = nextSelPt;
+        setSelectedDrawingId(nextSelId);
+        setSelectedPointIdx(nextSelPt);
+        scheduleDraw();
+      }
+    } else if (md.mode === 'drag_drawing') {
+      const st = md.dragDrawing;
+      commitLiveDrag();
+      // Single click on an already-selected line deselects it while preserving the line on the chart
+      if (st && !md.moved && st.wasSelected && st.part === 'body') {
+        selectedDrawingIdRef.current = null;
+        selectedPointIdxRef.current = null;
+        setSelectedDrawingId(null);
+        setSelectedPointIdx(null);
+      }
+      scheduleDraw();
+    } else if (md.mode === 'brush_draw') {
+      commitLiveBrush();
+      scheduleDraw();
+    }
+
+    mouseDragRef.current.mode = 'none';
+    mouseDragRef.current.dragKind = null;
+    mouseDragRef.current.create2Pt = undefined;
+    mouseDragRef.current.multiPlace = undefined;
+    mouseDragRef.current.dragDrawing = undefined;
+  };
+
+  handleMouseMoveRef.current = processMouseMove;
+  handleMouseUpRef.current = processMouseUp;
+
+  // Keep desktop drags alive even when cursor leaves canvas bounds
+  useEffect(() => {
+    const onWinMove = (ev: MouseEvent) => {
+      if (mouseDragRef.current.mode === 'none') return;
+      if (performance.now() - lastTouchTsRef.current < 550) return;
+      handleMouseMoveRef.current(ev.clientX, ev.clientY);
+    };
+    const onWinUp = (ev: MouseEvent) => {
+      if (mouseDragRef.current.mode === 'none') return;
+      if (performance.now() - lastTouchTsRef.current < 550) return;
+      handleMouseUpRef.current(ev.clientX, ev.clientY);
+    };
+    window.addEventListener('mousemove', onWinMove);
+    window.addEventListener('mouseup', onWinUp);
+    return () => {
+      window.removeEventListener('mousemove', onWinMove);
+      window.removeEventListener('mouseup', onWinUp);
+    };
+  }, []);
 
   const handleMouseDown = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (performance.now() - lastTouchTsRef.current < 550) return;
@@ -4962,31 +6308,21 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       return;
     }
 
-    // Drawing tool active -> freehand brush or point placement
-    if (activeTool === 'brush') {
-      if (hit.idx !== null && hit.price !== null) {
-        const rawIdx = hit.rawBarIdx;
-        const stepMs = estimateBarStepMs(points, timeframe);
-        const clampedIdx = clamp(Math.round(rawIdx), 0, points.length - 1);
-        const ts =
-          rawIdx >= points.length
-            ? points[points.length - 1].timestamp + (rawIdx - (points.length - 1)) * stepMs
-            : points[clampedIdx].timestamp;
+    // Drawing tool active -> freehand brush, 2-pt press-and-drag/tap-tap, or single/multi-pt placement (authoritative synchronous ref)
+    const currentTool = activeToolRef.current;
+    if (currentTool === 'brush') {
+      const pt = buildDrawingPointFromClient(e.clientX, e.clientY);
+      if (pt) {
         const newId = `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-        applyDrawingsMutation((prev) => [
-          ...prev,
-          {
-            id: newId,
-            tool: 'brush',
-            color: defaultDrawColor,
-            strokeWidth: defaultStrokeWidth,
-            points: [{ timestamp: ts, barIdxFallback: rawIdx, price: hit.price! }],
-          },
-        ]);
+        liveBrushRef.current = {
+          id: newId,
+          points: [pt],
+          origSnapshot: drawingsRef.current,
+          moved: false,
+        };
         mouseDragRef.current = {
           mode: 'brush_draw',
           dragKind: null,
-          brushId: newId,
           startX: e.clientX,
           startY: e.clientY,
           startPan: viewRef.current.panBars,
@@ -4996,10 +6332,72 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           moved: false,
           samples: [],
         };
+        scheduleDraw();
       }
       return;
     }
-    if (activeTool !== 'cursor') {
+    if (isTwoPointTool(currentTool)) {
+      const pt = buildDrawingPointFromClient(e.clientX, e.clientY);
+      if (pt) {
+        const existing = pendingDrawPtRef.current;
+        const startPt = existing ?? pt;
+        const hadPending = Boolean(existing);
+        liveCreateRef.current = {
+          tool: currentTool,
+          startPt,
+          endPt: pt,
+          moved: hadPending,
+        };
+        mouseDragRef.current = {
+          mode: 'create_2pt',
+          dragKind: null,
+          create2Pt: {
+            tool: currentTool,
+            startPt,
+            endPt: pt,
+            hadPending,
+            moved: false,
+          },
+          startX: e.clientX,
+          startY: e.clientY,
+          startPan: viewRef.current.panBars,
+          startZoom: viewRef.current.zoomBars,
+          startManualMin: viewRef.current.manualMin,
+          startManualMax: viewRef.current.manualMax,
+          moved: false,
+          samples: [],
+        };
+        scheduleDraw();
+      }
+      return;
+    }
+    if (isMultiPointTool(currentTool)) {
+      const pt = buildDrawingPointFromClient(e.clientX, e.clientY);
+      if (pt) {
+        liveMultiPreviewRef.current = pt;
+        mouseDragRef.current = {
+          mode: 'multi_place',
+          dragKind: null,
+          multiPlace: {
+            tool: currentTool,
+            startPt: pt,
+            currentPt: pt,
+            moved: false,
+          },
+          startX: e.clientX,
+          startY: e.clientY,
+          startPan: viewRef.current.panBars,
+          startZoom: viewRef.current.zoomBars,
+          startManualMin: viewRef.current.manualMin,
+          startManualMax: viewRef.current.manualMax,
+          moved: false,
+          samples: [],
+        };
+        scheduleDraw();
+      }
+      return;
+    }
+    if (currentTool !== 'cursor') {
       placeDrawingPoint(e.clientX, e.clientY);
       return;
     }
@@ -5008,8 +6406,32 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     {
       const dHit = hitTestDrawingDetail(e.clientX, e.clientY);
       if (dHit && hit.price !== null) {
-        const orig = drawings.find((d) => d.id === dHit.id);
+        const orig = drawingsRef.current.find((d) => d.id === dHit.id);
         if (orig) {
+          const stepMs = estimateBarStepMs(points, timeframe);
+          const snap = drawingsRef.current;
+          const origPtsCopy = orig.points.map((pt) => ({ ...pt }));
+          if (
+            isChannelTool(orig.tool) &&
+            dHit.part === 'handle' &&
+            dHit.pointIdx === 2 &&
+            origPtsCopy.length === 2
+          ) {
+            origPtsCopy.push(synthesizeChannelWidthPoint(origPtsCopy[0], origPtsCopy[1], -38));
+          }
+          const targetPt =
+            dHit.part === 'handle' && dHit.pointIdx >= 0 && origPtsCopy[dHit.pointIdx]
+              ? origPtsCopy[dHit.pointIdx]
+              : origPtsCopy[0];
+          const origPointBar = targetPt ? resolveDrawingBarIndex(targetPt, points, stepMs) : hit.exactBarIdx;
+          const origPointPrice = targetPt ? targetPt.price : hit.price;
+          const scaleX = rect.width > 0 ? containerSize.width / rect.width : 1;
+          const scaleY = rect.height > 0 ? effectiveHeight / rect.height : 1;
+          const activeZoom = clamp(viewRef.current.zoomBars, Math.min(6, points.length), points.length);
+          const startStepW = Math.max(0.001, plotW / activeZoom);
+          const wasSelected = selectedDrawingIdRef.current === orig.id;
+          selectedDrawingIdRef.current = orig.id;
+          selectedPointIdxRef.current = dHit.part === 'handle' ? dHit.pointIdx : null;
           setSelectedDrawingId(orig.id);
           setSelectedPointIdx(dHit.part === 'handle' ? dHit.pointIdx : null);
           mouseDragRef.current = {
@@ -5019,11 +6441,19 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
               id: orig.id,
               part: dHit.part,
               pointIdx: dHit.pointIdx,
-              startExactBar: hit.exactBarIdx,
-              startPrice: hit.price,
-              origPoints: orig.points.map((pt) => ({ ...pt })),
-              origSnapshot: drawings,
-              undoPushed: false,
+              startStepW,
+              scaleX,
+              scaleY,
+              origPointBar,
+              origPointPrice,
+              scaleMin: viewRef.current.manualMin,
+              scaleMax: viewRef.current.manualMax,
+              logMode: viewRef.current.logScale && viewRef.current.manualMin > 0,
+              mainPane: { ...paneRects.main },
+              stepMs,
+              origPoints: origPtsCopy,
+              origSnapshot: snap,
+              wasSelected,
             },
             startX: e.clientX,
             startY: e.clientY,
@@ -5034,6 +6464,14 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             moved: false,
             samples: [],
           };
+          liveDragRef.current = {
+            id: orig.id,
+            points: origPtsCopy,
+            origSnapshot: snap,
+            undoPushed: false,
+            moved: false,
+          };
+          scheduleDraw();
           return;
         }
       }
@@ -5055,196 +6493,36 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
   const handleMouseMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (performance.now() - lastTouchTsRef.current < 550) return;
+    // Active drags are handled smoothly by the window mousemove listener so moving outside canvas never stalls
+    if (mouseDragRef.current.mode !== 'none') return;
     if (points.length === 0) return;
-    const md = mouseDragRef.current;
-
-    if (md.mode === 'drag_line' && md.dragKind) {
-      md.moved = true;
-      const h = hitTestCanvas(e.clientX, e.clientY);
-      if (h.price !== null && Number.isFinite(h.price) && h.price > 0) {
-        if (md.dragKind === 'draft_entry') {
-          setDraftOrder((prev) => ({ ...prev, orderType: 'LIMIT', entryPriceChart: h.price! }));
-        } else if (md.dragKind === 'draft_sl') {
-          setDraftOrder((prev) => ({ ...prev, slPriceChart: h.price! }));
-        } else if (md.dragKind === 'draft_tp') {
-          setDraftOrder((prev) => ({ ...prev, tpPriceChart: h.price! }));
-        } else if (md.dragKind === 'pos_sl') {
-          viewRef.current.dragSlChart = h.price;
-          scheduleDraw();
-        } else if (md.dragKind === 'pos_tp') {
-          viewRef.current.dragTpChart = h.price;
-          scheduleDraw();
-        }
-      }
-      return;
-    }
-
-    if (md.mode === 'brush_draw' && md.brushId) {
-      md.moved = true;
-      const h = hitTestCanvas(e.clientX, e.clientY);
-      if (h.price !== null && Number.isFinite(h.price) && h.price > 0 && points.length > 0) {
-        const rawIdx = h.rawBarIdx;
-        const stepMs = estimateBarStepMs(points, timeframe);
-        const clampedIdx = clamp(Math.round(rawIdx), 0, points.length - 1);
-        const ts =
-          rawIdx >= points.length
-            ? points[points.length - 1].timestamp + (rawIdx - (points.length - 1)) * stepMs
-            : points[clampedIdx].timestamp;
-        const targetId = md.brushId;
-        setDrawings((prev) =>
-          prev.map((dr) => {
-            if (dr.id !== targetId) return dr;
-            const last = dr.points[dr.points.length - 1];
-            if (last && Math.abs(last.barIdxFallback - rawIdx) < 0.08 && Math.abs(last.price - h.price!) < (h.price! * 0.0005)) {
-              return dr;
-            }
-            return {
-              ...dr,
-              points: [...dr.points, { timestamp: ts, barIdxFallback: rawIdx, price: h.price! }],
-            };
-          })
-        );
-      }
-      return;
-    }
-
-    if (md.mode === 'drag_drawing' && md.dragDrawing) {
-      const st = md.dragDrawing;
-      if (!md.moved && Math.hypot(e.clientX - md.startX, e.clientY - md.startY) < 2) {
-        return;
-      }
-      const h = hitTestCanvas(e.clientX, e.clientY);
-      if (h.price !== null && Number.isFinite(h.price) && h.price > 0 && points.length > 0) {
-        if (!st.undoPushed) {
-          pushUndoSnapshot(st.origSnapshot);
-          st.undoPushed = true;
-        }
-        md.moved = true;
-        const dBar = h.exactBarIdx - st.startExactBar;
-        const dPrice = h.price - st.startPrice;
-        const stepMs = estimateBarStepMs(points, timeframe);
-        setDrawings((prev) =>
-          prev.map((dr) => {
-            if (dr.id !== st.id) return dr;
-            if (st.part === 'handle' && st.pointIdx >= 0 && st.origPoints[st.pointIdx]) {
-              return {
-                ...dr,
-                points: moveDrawingPointAt(st.origPoints, st.pointIdx, h.exactBarIdx, h.price!, points, stepMs),
-              };
-            }
-            return {
-              ...dr,
-              points: translateDrawingPoints(st.origPoints, dBar, dPrice, points, stepMs),
-            };
-          })
-        );
-      }
-      return;
-    }
-
-    if (md.mode === 'yscale') {
-      md.moved = true;
-      const dy = e.clientY - md.startY;
-      const factor = clamp(Math.exp(dy * 0.006), 0.25, 4.5);
-      const mid = (md.startManualMin + md.startManualMax) / 2;
-      const half = Math.max(1e-8, ((md.startManualMax - md.startManualMin) / 2) * factor);
-      viewRef.current.manualMin = mid - half;
-      viewRef.current.manualMax = mid + half;
-      scheduleDraw();
-      return;
-    }
-
-    if (md.mode === 'xscale') {
-      md.moved = true;
-      const dx = e.clientX - md.startX;
-      const factor = clamp(Math.exp(-dx * 0.006), 0.2, 5);
-      viewRef.current.zoomBars = clamp(md.startZoom * factor, Math.min(8, points.length), points.length);
-      scheduleDraw();
-      return;
-    }
-
-    if (md.mode === 'pan') {
-      const dx = e.clientX - md.startX;
-      const dy = e.clientY - md.startY;
-      if (Math.hypot(dx, dy) > 3) md.moved = true;
-      if (md.moved && plotW > 0) {
-        const stepW = plotW / Math.max(1, viewRef.current.zoomBars);
-        const maxPan = Math.max(0, points.length - viewRef.current.zoomBars);
-        const minPan = getMinPanBars(viewRef.current.zoomBars);
-        const nextPan = clamp(md.startPan + dx / stepW, minPan, maxPan);
-        viewRef.current.panBars = nextPan;
-        if (md.startManualMax > md.startManualMin) {
-          if (viewRef.current.autoScaleY && Math.abs(dy) > 10) {
-            viewRef.current.autoScaleY = false;
-            setAutoScaleY(false);
-          }
-          if (!viewRef.current.autoScaleY) {
-            const pSpan = md.startManualMax - md.startManualMin;
-            const pShift = (dy / Math.max(1, paneRects.main.height)) * pSpan;
-            viewRef.current.manualMin = md.startManualMin + pShift;
-            viewRef.current.manualMax = md.startManualMax + pShift;
-          }
-        }
-        if (nextPan >= maxPan - 16) maybeLoadOlderRef.current();
-        const now = performance.now();
-        md.samples.push({ t: now, x: e.clientX });
-        md.samples = md.samples.filter((s) => now - s.t <= 95);
-      }
-    }
-
     const hit = hitTestCanvas(e.clientX, e.clientY);
     viewRef.current.hoverIdx = hit.idx;
     viewRef.current.hoverRawBarIdx = hit.rawBarIdx;
+    viewRef.current.hoverExactBarIdx = hit.exactBarIdx;
     viewRef.current.hoverY = hit.y;
+    if (
+      isMultiPointTool(activeToolRef.current) &&
+      performance.now() - lastTouchTsRef.current >= 1200
+    ) {
+      liveMultiPreviewRef.current = buildDrawingPointFromClient(e.clientX, e.clientY);
+    }
     scheduleDraw();
   };
 
   const handleMouseUp = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (performance.now() - lastTouchTsRef.current < 550) return;
-    const md = mouseDragRef.current;
-    if (md.mode === 'drag_line' && md.dragKind) {
-      if (md.dragKind === 'pos_sl' && viewRef.current.dragSlChart !== null) {
-        void commitPositionSlTpDrag('pos_sl', viewRef.current.dragSlChart);
-      } else if (md.dragKind === 'pos_tp' && viewRef.current.dragTpChart !== null) {
-        void commitPositionSlTpDrag('pos_tp', viewRef.current.dragTpChart);
-      }
-    } else if (md.mode === 'pan') {
-      if (md.moved && points.length > 0) {
-        const now = performance.now();
-        const recent = md.samples.filter((s) => now - s.t <= 95);
-        if (recent.length >= 2) {
-          const first = recent[0];
-          const last = recent[recent.length - 1];
-          const dt = last.t - first.t;
-          if (dt > 8) {
-            const stepW = plotW / Math.max(1, viewRef.current.zoomBars);
-            const vxBarsPerMs = (last.x - first.x) / dt / Math.max(1, stepW);
-            if (Math.abs(vxBarsPerMs) > 0.004) startInertia(vxBarsPerMs);
-          }
-        }
-      } else if (!md.moved) {
-        const dHit = hitTestDrawingDetail(e.clientX, e.clientY);
-        setSelectedDrawingId(dHit ? dHit.id : null);
-        setSelectedPointIdx(dHit && dHit.part === 'handle' ? dHit.pointIdx : null);
-      }
-    } else if (md.mode === 'drag_drawing' && md.moved) {
-      saveChartDrawings(marketId, symbol, drawings);
-    } else if (md.mode === 'brush_draw' && md.brushId) {
-      setSelectedDrawingId(md.brushId);
-    }
-    mouseDragRef.current.mode = 'none';
-    mouseDragRef.current.dragKind = null;
-    mouseDragRef.current.brushId = undefined;
-    mouseDragRef.current.dragDrawing = undefined;
+    processMouseUp(e.clientX, e.clientY);
   };
 
   const handleMouseLeave = () => {
-    mouseDragRef.current.mode = 'none';
-    mouseDragRef.current.dragKind = null;
-    mouseDragRef.current.dragDrawing = undefined;
+    // Keep active drags alive on window mousemove/mouseup
+    if (mouseDragRef.current.mode !== 'none') return;
+    liveMultiPreviewRef.current = null;
     if (!crosshairLocked) {
       viewRef.current.hoverIdx = null;
       viewRef.current.hoverRawBarIdx = null;
+      viewRef.current.hoverExactBarIdx = null;
       viewRef.current.hoverY = null;
       scheduleDraw();
     }
@@ -5252,6 +6530,13 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
   const handleCanvasDoubleClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (performance.now() - lastTouchTsRef.current < 550) return;
+    if (activeToolRef.current === 'zigzag') {
+      if (multiDrawPtsRef.current.length >= 2) {
+        finishZigzagDrawing();
+      }
+      return;
+    }
+    if (activeToolRef.current !== 'cursor') return;
     const h = hitTestCanvas(e.clientX, e.clientY);
     if (h.onYAxis) {
       setAutoScaleY(true);
@@ -6060,15 +7345,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                 key={tool.id}
                 type="button"
                 onClick={() => {
-                  if (tool.id === 'pricemarker') {
-                    togglePriceMarkerTool();
-                  } else {
-                    setPriceMarkerMode(false);
-                    setActiveTool(tool.id);
-                    setPendingDrawPt(null);
-                    setMultiDrawPts([]);
-                    setSelectedPointIdx(null);
-                  }
+                  selectDrawingTool(tool.id);
                   setShowStyleMenu(false);
                   setShowIndicatorsMenu(false);
                 }}
@@ -6122,17 +7399,15 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
             <button
               type="button"
-              onClick={() => {
-                applyDrawingsMutation(() => []);
-                setSelectedDrawingId(null);
-                setSelectedPointIdx(null);
-                setPendingDrawPt(null);
-                setMultiDrawPts([]);
-              }}
+              onClick={triggerClearAllDrawings}
               disabled={drawings.length === 0}
-              title={t('toolClearDrawings')}
-              aria-label={t('toolClearDrawings')}
-              className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors shrink-0 disabled:opacity-35 text-[#F23645] hover:bg-[#F23645]/15`}
+              title={confirmClearDrawings ? 'Tap again to clear all drawings' : t('toolClearDrawings')}
+              aria-label={confirmClearDrawings ? 'Confirm clear all drawings' : t('toolClearDrawings')}
+              className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors shrink-0 disabled:opacity-35 ${
+                confirmClearDrawings
+                  ? 'bg-[#F23645] text-white animate-pulse'
+                  : 'text-[#F23645] hover:bg-[#F23645]/15'
+              }`}
             >
               <Trash2 className="w-4 h-4" />
             </button>
@@ -6163,15 +7438,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                   key={tool.id}
                   type="button"
                   onClick={() => {
-                    if (tool.id === 'pricemarker') {
-                      togglePriceMarkerTool();
-                    } else {
-                      setPriceMarkerMode(false);
-                      setActiveTool(tool.id);
-                      setPendingDrawPt(null);
-                      setMultiDrawPts([]);
-                      setSelectedPointIdx(null);
-                    }
+                    selectDrawingTool(tool.id);
                     setShowStyleMenu(false);
                     setShowIndicatorsMenu(false);
                   }}
@@ -6220,17 +7487,15 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  applyDrawingsMutation(() => []);
-                  setSelectedDrawingId(null);
-                  setSelectedPointIdx(null);
-                  setPendingDrawPt(null);
-                  setMultiDrawPts([]);
-                }}
+                onClick={triggerClearAllDrawings}
                 disabled={drawings.length === 0}
-                title={t('toolClearDrawings')}
-                aria-label={t('toolClearDrawings')}
-                className="w-8 h-8 rounded-lg flex items-center justify-center transition-colors shrink-0 disabled:opacity-35 text-[#F23645] hover:bg-[#F23645]/15"
+                title={confirmClearDrawings ? 'Tap again to clear all drawings' : t('toolClearDrawings')}
+                aria-label={confirmClearDrawings ? 'Confirm clear all drawings' : t('toolClearDrawings')}
+                className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors shrink-0 disabled:opacity-35 ${
+                  confirmClearDrawings
+                    ? 'bg-[#F23645] text-white animate-pulse'
+                    : 'text-[#F23645] hover:bg-[#F23645]/15'
+                }`}
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -6257,8 +7522,12 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                     : 'bg-white/95 border-slate-200 text-slate-900'
                 }`}
               >
-                <span className="text-[10px] font-bold uppercase opacity-70 hidden sm:inline me-0.5 shrink-0">
-                  {selDr.tool === 'pricemarker' ? 'mark' : selDr.tool}
+                <span className="text-[10px] font-bold uppercase opacity-80 hidden sm:inline me-0.5 shrink-0">
+                  {selDr.tool === 'pricemarker'
+                    ? 'mark · drag dot'
+                    : isChannelTool(selDr.tool)
+                      ? 'channel · drag band / blue dot for width'
+                      : `${selDr.tool} · drag line / dots`}
                 </span>
                 <div className="flex items-center gap-1 shrink-0">
                   {swatches.map((hex) => (
@@ -6378,15 +7647,23 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                 </button>
                 <button
                   type="button"
-                  title="Done editing"
+                  title="Keep line & close"
                   aria-label="Done editing"
                   onClick={() => {
+                    selectedDrawingIdRef.current = null;
+                    selectedPointIdxRef.current = null;
                     setSelectedDrawingId(null);
                     setSelectedPointIdx(null);
+                    viewRef.current.hoverIdx = null;
+                    viewRef.current.hoverRawBarIdx = null;
+                    viewRef.current.hoverExactBarIdx = null;
+                    viewRef.current.hoverY = null;
+                    scheduleDraw();
                   }}
-                  className="p-1 rounded-md hover:bg-slate-500/20 shrink-0"
+                  className="px-2 py-1 rounded-md bg-[#089981] hover:bg-[#07826d] text-white text-[10px] font-bold inline-flex items-center gap-0.5 shrink-0"
                 >
-                  <X className="w-3.5 h-3.5" />
+                  <Check className="w-3 h-3" />
+                  <span>Done</span>
                 </button>
               </div>
             );
@@ -6423,7 +7700,12 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
-                    onClick={() => setTextModal(null)}
+                    onClick={() => {
+                      if (textModal.mode === 'create') {
+                        exitDrawingModeSync();
+                      }
+                      setTextModal(null);
+                    }}
                     className="px-3 py-1.5 rounded-lg text-xs font-semibold hover:bg-slate-500/20"
                   >
                     Cancel
@@ -6433,6 +7715,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                     onClick={() => {
                       const clean = textModal.value.trim();
                       if (!clean) {
+                        if (textModal.mode === 'create') {
+                          exitDrawingModeSync();
+                        }
                         setTextModal(null);
                         return;
                       }
@@ -6446,8 +7731,11 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                           text: clean,
                         };
                         applyDrawingsMutation((prev) => [...prev, created]);
+                        selectedDrawingIdRef.current = created.id;
+                        selectedPointIdxRef.current = null;
                         setSelectedDrawingId(created.id);
-                        setActiveTool('cursor');
+                        setSelectedPointIdx(null);
+                        exitDrawingModeSync();
                       } else if (textModal.mode === 'edit' && textModal.drawingId) {
                         applyDrawingsMutation((prev) =>
                           prev.map((d) => (d.id === textModal.drawingId ? { ...d, text: clean } : d))
@@ -6600,14 +7888,17 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                   promptText =
                     multiDrawPts.length === 0
                       ? 'Zigzag: Tap start point'
-                      : `Zigzag: ${multiDrawPts.length} pts (tap next or Finish)`;
-                } else if (activeTool === 'trendchannel') {
+                      : multiDrawPts.length === 1
+                        ? 'Zigzag: 1 pt (tap next point)'
+                        : `Zigzag: ${multiDrawPts.length} pts (tap next, 2x tap or Finish)`;
+                } else if (isChannelTool(activeTool)) {
+                  const chName = activeTool === 'channel' ? 'Parallel Channel' : 'Trend Channel';
                   promptText =
                     multiDrawPts.length === 0
-                      ? 'Channel 1/3: Tap base start'
+                      ? `${chName} 1/3: Tap base start`
                       : multiDrawPts.length === 1
-                        ? 'Channel 2/3: Tap base end'
-                        : 'Channel 3/3: Tap channel width';
+                        ? `${chName} 2/3: Tap base end`
+                        : `${chName} 3/3: Tap width or Finish`;
                 } else if (activeTool === 'brush') {
                   promptText = 'Drag on chart to draw freehand';
                 } else if (activeTool === 'hline' || activeTool === 'vline' || activeTool === 'text') {
@@ -6615,78 +7906,102 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                 }
                 return (
                   <div
-                    className={`pointer-events-auto absolute top-9 left-2 right-2 sm:right-auto z-20 max-w-fit overflow-x-auto no-scrollbar px-2.5 py-1.5 rounded-xl border shadow-lg backdrop-blur-md flex items-center gap-2 text-[11px] font-bold ${
+                    className={`pointer-events-auto absolute top-9 ${
+                      isFullscreen && showMobileTools ? 'left-12' : 'left-2'
+                    } right-2 sm:right-auto z-20 max-w-[calc(100%-16px)] sm:max-w-fit px-2.5 py-1.5 rounded-xl border shadow-lg backdrop-blur-md flex flex-col gap-1.5 text-[11px] font-bold ${
                       darkTerminal
                         ? 'bg-[#131722]/95 border-[#2962FF]/60 text-white'
                         : 'bg-white/95 border-[#2962FF]/50 text-slate-900'
                     }`}
                   >
-                    <span className="whitespace-nowrap text-[#2962FF] dark:text-[#38BDF8]">
-                      {promptText}
-                    </span>
-                    <div className="h-3.5 w-px bg-slate-500/30 shrink-0" />
-                    <div className="flex items-center gap-1 shrink-0">
-                      {swatches.map((hex) => (
+                    {/* Row 1: Prompt + always-visible action buttons (never pushed off-screen on mobile) */}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <span className="text-[#2962FF] dark:text-[#38BDF8] text-[10px] sm:text-[11px] leading-tight">
+                        {promptText}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isMultiPointTool(activeTool) && multiDrawPts.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={undoMultiDrawPt}
+                            className="min-h-[26px] px-2 rounded-md bg-slate-500/20 hover:bg-slate-500/30 inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+                          >
+                            <Undo2 className="w-3 h-3" />
+                            <span>Undo Pt</span>
+                          </button>
+                        )}
+                        {isTwoPointTool(activeTool) && pendingDrawPt && (
+                          <button
+                            type="button"
+                            onClick={finishTwoPointDrawing}
+                            className="min-h-[26px] px-2.5 rounded-md bg-[#089981] hover:bg-[#07826d] text-white inline-flex items-center gap-1 shrink-0 whitespace-nowrap shadow-sm"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Finish</span>
+                          </button>
+                        )}
+                        {isMultiPointTool(activeTool) && multiDrawPts.length >= 2 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              activeTool === 'zigzag'
+                                ? finishZigzagDrawing()
+                                : finishChannelDrawing()
+                            }
+                            className="min-h-[26px] px-2.5 rounded-md bg-[#089981] hover:bg-[#07826d] text-white inline-flex items-center gap-1 shrink-0 whitespace-nowrap shadow-sm"
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                            <span>{activeTool === 'zigzag' ? 'Stop & Save' : 'Finish'}</span>
+                          </button>
+                        )}
                         <button
-                          key={hex}
                           type="button"
-                          aria-label={`New drawing color ${hex}`}
-                          onClick={() => setDefaultDrawColor(hex)}
-                          className={`w-4 h-4 rounded-full border-2 transition-transform shrink-0 ${
-                            defaultDrawColor.toLowerCase() === hex.toLowerCase()
-                              ? 'border-blue-500 scale-110'
-                              : 'border-slate-500/40'
-                          }`}
-                          style={{ backgroundColor: hex }}
-                        />
-                      ))}
-                    </div>
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      {widths.map((w) => (
-                        <button
-                          key={w}
-                          type="button"
-                          aria-label={`New drawing thickness ${w}px`}
-                          onClick={() => setDefaultStrokeWidth(w)}
-                          className={`w-5 h-5 rounded flex items-center justify-center shrink-0 ${
-                            defaultStrokeWidth === w ? 'bg-[#2962FF] text-white' : 'hover:bg-slate-500/20'
-                          }`}
+                          onClick={cancelActiveDrawingTool}
+                          className="min-h-[26px] px-2 rounded-md bg-[#F23645]/15 text-[#F23645] hover:bg-[#F23645]/25 inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
                         >
-                          <span
-                            className="block rounded-full bg-current"
-                            style={{ width: 10, height: w }}
-                          />
+                          <X className="w-3 h-3" />
+                          <span>Cancel</span>
                         </button>
-                      ))}
+                      </div>
                     </div>
-                    {activeTool === 'zigzag' && multiDrawPts.length > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setMultiDrawPts((prev) => prev.slice(0, -1))}
-                        className="px-2 py-0.5 rounded-md bg-slate-500/20 hover:bg-slate-500/30 inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
-                      >
-                        <Undo2 className="w-3 h-3" />
-                        <span>Undo Pt</span>
-                      </button>
-                    )}
-                    {activeTool === 'zigzag' && multiDrawPts.length >= 2 && (
-                      <button
-                        type="button"
-                        onClick={finishZigzagDrawing}
-                        className="px-2 py-0.5 rounded-md bg-[#089981] hover:bg-[#07826d] text-white inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
-                      >
-                        <Check className="w-3 h-3" />
-                        <span>Finish</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={cancelActiveDrawingTool}
-                      className="px-2 py-0.5 rounded-md bg-[#F23645]/15 text-[#F23645] hover:bg-[#F23645]/25 inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
-                    >
-                      <X className="w-3 h-3" />
-                      <span>Cancel</span>
-                    </button>
+                    {/* Row 2: Color swatches + stroke thickness */}
+                    <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pt-0.5 border-t border-slate-500/20">
+                      <div className="flex items-center gap-1 shrink-0">
+                        {swatches.map((hex) => (
+                          <button
+                            key={hex}
+                            type="button"
+                            aria-label={`New drawing color ${hex}`}
+                            onClick={() => setDefaultDrawColor(hex)}
+                            className={`w-4 h-4 rounded-full border-2 transition-transform shrink-0 ${
+                              defaultDrawColor.toLowerCase() === hex.toLowerCase()
+                                ? 'border-blue-500 scale-110'
+                                : 'border-slate-500/40'
+                            }`}
+                            style={{ backgroundColor: hex }}
+                          />
+                        ))}
+                      </div>
+                      <div className="h-3.5 w-px bg-slate-500/30 shrink-0" />
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {widths.map((w) => (
+                          <button
+                            key={w}
+                            type="button"
+                            aria-label={`New drawing thickness ${w}px`}
+                            onClick={() => setDefaultStrokeWidth(w)}
+                            className={`w-5 h-5 rounded flex items-center justify-center shrink-0 ${
+                              defaultStrokeWidth === w ? 'bg-[#2962FF] text-white' : 'hover:bg-slate-500/20'
+                            }`}
+                          >
+                            <span
+                              className="block rounded-full bg-current"
+                              style={{ width: 10, height: w }}
+                            />
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   </div>
                 );
               })()}
@@ -6881,7 +8196,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                     crosshairLocked ||
                     activeTool !== 'cursor' ||
                     priceMarkerMode ||
-                    selectedDrawingId !== null
+                    selectedDrawingId !== null ||
+                    drawings.length > 0
                       ? 'none'
                       : 'pan-y',
                   width: '100%',
