@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDownRight,
@@ -25,6 +25,15 @@ import {
 } from 'lucide-react';
 import { useTrading } from '../context/TradingContext.tsx';
 import { useLanguage } from '../context/LanguageContext.tsx';
+import { useProSuite } from '../context/ProSuiteContext.tsx';
+import { MarketProToolbar } from './MarketProToolbar.tsx';
+
+const SplitChartView = lazy(() =>
+  import('./SplitChartView.tsx').then((m) => ({ default: m.SplitChartView }))
+);
+const MarketReplayModal = lazy(() =>
+  import('./MarketReplayModal.tsx').then((m) => ({ default: m.MarketReplayModal }))
+);
 import { apiUrl, hasConfiguredBackend } from '../lib/apiBase.ts';
 import { getFallbackAsset, getFallbackMarketFeed } from '../lib/clientMarketFallback.ts';
 import { DEMO_US_INDICES } from '../data/demoMarketCatalog.ts';
@@ -148,6 +157,24 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
   const [btcPairFilter, setBtcPairFilter] = useState<'ALL' | 'INR' | 'USD'>('ALL');
   const [selectedChartSymbol, setSelectedChartSymbol] = useState<string | null>(null);
   const featuredChartRef = useRef<HTMLElement | null>(null);
+  const { enabled: proSuiteOn, splitChartEnabled, replayEnabled } = useProSuite();
+  const [splitOpen, setSplitOpen] = useState(false);
+  const [replayOpen, setReplayOpen] = useState(false);
+
+  useEffect(() => {
+    if (!proSuiteOn) {
+      setSplitOpen(false);
+      setReplayOpen(false);
+    }
+  }, [proSuiteOn]);
+
+  useEffect(() => {
+    if (!splitChartEnabled) setSplitOpen(false);
+  }, [splitChartEnabled]);
+
+  useEffect(() => {
+    if (!replayEnabled) setReplayOpen(false);
+  }, [replayEnabled]);
 
   const [tradeModalState, setTradeModalState] = useState<{
     asset: MarketAsset;
@@ -362,14 +389,26 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
 
   const featuredMarketAsset = useMemo(() => {
     if (marketId === 'bitcoin') return undefined;
-    const pool = [...(Array.isArray(baseFeed?.assets) ? baseFeed.assets : []), ...assets];
+    const indexPool: MarketAsset[] =
+      marketId === 'india'
+        ? (baseFeed?.indices || []).map((idx) => {
+            const base = indexToSimulatedAsset(idx);
+            return allAssetsMap.get(base.assetId) || base;
+          })
+        : marketId === 'us'
+          ? usIndices.map((idx) => {
+              const base = indexToSimulatedAsset(idx, activeFeed?.usdInrRate || 84.85);
+              return allAssetsMap.get(base.assetId) || base;
+            })
+          : [];
+    const pool = [...indexPool, ...(Array.isArray(baseFeed?.assets) ? baseFeed.assets : []), ...assets];
     const targetSym = selectedChartSymbol || marketFolderConfig.defaultSymbol;
     const picked =
       pool.find((a) => a.symbol.toUpperCase() === targetSym.toUpperCase()) ||
       pool.find((a) => !a.quotePending && a.priceNative > 0);
     if (!picked) return undefined;
     return allAssetsMap.get(picked.assetId) || picked;
-  }, [marketId, selectedChartSymbol, baseFeed?.assets, assets, allAssetsMap]);
+  }, [marketId, selectedChartSymbol, baseFeed?.indices, baseFeed?.assets, usIndices, activeFeed?.usdInrRate, assets, allAssetsMap, marketFolderConfig.defaultSymbol]);
 
   // Hydrate live quote automatically if user selects a paginated stock whose quote is still pending
   useEffect(() => {
@@ -493,6 +532,47 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
           onChangeTab={setSectionTab}
         />
 
+        {/* Pro Lab Toolbar (Replay, Split 2x, Alerts, Settings) — unmounted when Pro Suite is OFF */}
+        {activeChartAsset && (
+          <MarketProToolbar
+            marketId={marketId}
+            symbol={activeChartAsset.symbol}
+            name={activeChartAsset.name}
+            currency={activeChartCurrency}
+            currentPrice={activeChartAsset.priceNative > 0 ? activeChartAsset.priceNative : undefined}
+            isMarketClosed={!liveSession.isOpen && !liveSession.isExtended && marketId !== 'bitcoin' && marketId !== 'crypto'}
+            splitOpen={splitOpen}
+            onToggleSplit={() => setSplitOpen((v) => !v)}
+            onOpenReplay={() => setReplayOpen(true)}
+            surface={appTheme.visualMode === 'light' ? 'light' : 'dark'}
+          />
+        )}
+
+        {/* Dual Side-by-Side Split Chart Terminal */}
+        {proSuiteOn && splitChartEnabled && splitOpen && (
+          <Suspense fallback={<div className="p-6 text-center text-xs text-slate-500">Loading Split Chart…</div>}>
+            <SplitChartView
+              marketId={marketId}
+              currency={activeChartCurrency}
+              availableSymbols={quickChartSymbols.length > 0 ? quickChartSymbols : ['BTC']}
+              onClose={() => setSplitOpen(false)}
+            />
+          </Suspense>
+        )}
+
+        {/* Historical Market Replay / Practice Mode */}
+        {proSuiteOn && replayEnabled && replayOpen && activeChartAsset && (
+          <Suspense fallback={null}>
+            <MarketReplayModal
+              marketId={marketId}
+              symbol={activeChartAsset.symbol}
+              currency={activeChartCurrency}
+              assetName={activeChartAsset.name}
+              onClose={() => setReplayOpen(false)}
+            />
+          </Suspense>
+        )}
+
         {/* DEDICATED FULL-FOCUS CHART TAB inside this standalone market app */}
         {sectionTab === 'chart' && activeChartAsset && (
           <section className="space-y-2.5">
@@ -533,9 +613,11 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
               initialShowMACD={appPrefs.showMACD}
               livePrice={
                 activeChartAsset.priceNative > 0
-                  ? activeChartCurrency === 'INR'
-                    ? activeChartAsset.priceInr
-                    : activeChartAsset.priceUsd || activeChartAsset.priceNative
+                  ? activeChartAsset.isSimulatedIndex
+                    ? activeChartAsset.priceNative
+                    : activeChartCurrency === 'INR'
+                      ? activeChartAsset.priceInr
+                      : activeChartAsset.priceUsd || activeChartAsset.priceNative
                   : undefined
               }
               liveChangePercent={activeChartAsset.changePercent}
@@ -665,7 +747,12 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
         <IndiaKitePulseStrip
           indices={baseFeed.indices}
           onTrade={(simAsset, side) => setTradeModalState({ asset: simAsset, side })}
-          onOpenChart={onSelectAsset}
+          onOpenChart={(simAsset) => {
+            setSelectedChartSymbol(simAsset.symbol);
+            window.setTimeout(() => {
+              featuredChartRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            }, 60);
+          }}
         />
       )}
 
@@ -748,7 +835,180 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
         onSelectAsset={onSelectAsset}
       />
 
-      {/* INDIAN MARKET INDICES: NIFTY 50, SENSEX, NIFTY 100, NIFTY 500 with Demo BUY/SELL */}
+      {/* INDIAN MARKET FLAGSHIP BITCOIN-GRADE TERMINAL CHART (DEFAULT: NIFTY 50, SWITCHABLE TO SENSEX & TOP STOCKS) */}
+      {marketId === 'india' && featuredMarketAsset && (
+        <section
+          ref={featuredChartRef}
+          className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4 scroll-mt-16"
+        >
+          {(() => {
+            const isUp = (featuredMarketAsset.changePercent ?? 0) >= 0;
+            const featBadge = translateQuoteStatus(
+              t,
+              featuredMarketAsset.quoteStatus,
+              featuredMarketAsset.dataSource
+            );
+            const displayPrice = featuredMarketAsset.isSimulatedIndex
+              ? new Intl.NumberFormat('en-IN', {
+                  minimumFractionDigits: 2,
+                  maximumFractionDigits: 2,
+                }).format(featuredMarketAsset.priceNative)
+              : formatNativeAssetPrice(featuredMarketAsset);
+            const liveChartNum = featuredMarketAsset.priceNative;
+
+            return (
+              <>
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                      <span className="font-bold text-slate-900 text-base" dir="ltr">
+                        {featuredMarketAsset.symbol}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-slate-700">{featuredMarketAsset.name}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-semibold text-blue-700" dir="ltr">
+                        {featuredMarketAsset.exchange}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span className={`font-bold ${featBadge.toneClass}`}>{featBadge.label}</span>
+                    </div>
+                    <div className="flex flex-wrap items-baseline gap-3 mt-1 font-mono tabular-nums" dir="ltr">
+                      <span className="text-2xl sm:text-3xl font-extrabold text-slate-900">
+                        {displayPrice}
+                      </span>
+                      <span
+                        className={`inline-flex items-center gap-0.5 text-sm font-bold ${
+                          isUp ? 'text-emerald-600' : 'text-red-600'
+                        }`}
+                      >
+                        {isUp ? (
+                          <ArrowUpRight className="w-4 h-4" />
+                        ) : (
+                          <ArrowDownRight className="w-4 h-4" />
+                        )}
+                        {formatSignedPercent(featuredMarketAsset.changePercent)}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={Boolean(featuredMarketAsset.quotePending) || featuredMarketAsset.priceNative <= 0}
+                      onClick={() => setTradeModalState({ asset: featuredMarketAsset, side: 'BUY' })}
+                      className="min-h-[40px] px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-40"
+                    >
+                      {t('demoBuy')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(featuredMarketAsset.quotePending) || featuredMarketAsset.priceNative <= 0}
+                      onClick={() => setTradeModalState({ asset: featuredMarketAsset, side: 'SELL' })}
+                      className="min-h-[40px] px-4 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors whitespace-nowrap disabled:opacity-40"
+                    >
+                      {t('demoSell')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void toggleWatchlist(featuredMarketAsset)}
+                      className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      <Star
+                        className={`w-3.5 h-3.5 ${
+                          isInWatchlist(featuredMarketAsset.assetId) ? 'fill-amber-500 text-amber-500' : ''
+                        }`}
+                      />
+                      {isInWatchlist(featuredMarketAsset.assetId) ? t('saved') : t('watchlistLabel')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectAsset(featuredMarketAsset)}
+                      className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-bold transition-colors whitespace-nowrap"
+                    >
+                      {t('fullDetails')}
+                    </button>
+                  </div>
+                </div>
+
+                {quickChartSymbols.length > 0 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5" dir="ltr">
+                    <span className="text-[11px] font-semibold text-slate-500 me-1 whitespace-nowrap">
+                      {t('selectChartSymbol')}:
+                    </span>
+                    {quickChartSymbols.map((sym) => {
+                      const active = featuredMarketAsset.symbol.toUpperCase() === sym.toUpperCase();
+                      return (
+                        <button
+                          key={sym}
+                          type="button"
+                          onClick={() => setSelectedChartSymbol(sym)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+                            active
+                              ? appTheme.activeTab
+                              : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                          }`}
+                        >
+                          {sym}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <InteractiveChart
+                  key={`india-${featuredMarketAsset.symbol}-${appPrefs.defaultTimeframe}-${appPrefs.showMA}-${appPrefs.showVolume}-${appPrefs.showRSI}-${appPrefs.showMACD}`}
+                  marketId="india"
+                  symbol={featuredMarketAsset.symbol}
+                  currency="INR"
+                  asset={featuredMarketAsset}
+                  valueFormat={featuredMarketAsset.isSimulatedIndex ? 'index' : 'currency'}
+                  timeframes={['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
+                  height={360}
+                  assetName={featuredMarketAsset.name}
+                  initialTimeframe={appPrefs.defaultTimeframe}
+                  initialShowMA={appPrefs.showMA}
+                  initialShowVolume={appPrefs.showVolume}
+                  initialShowRSI={appPrefs.showRSI}
+                  initialShowMACD={appPrefs.showMACD}
+                  livePrice={liveChartNum > 0 ? liveChartNum : undefined}
+                  liveChangePercent={featuredMarketAsset.changePercent}
+                  liveUpdatedAt={featuredMarketAsset.lastUpdated}
+                  onBuy={(prefill) =>
+                    setTradeModalState({ asset: featuredMarketAsset, side: 'BUY', prefill })
+                  }
+                  onSell={(prefill) =>
+                    setTradeModalState({ asset: featuredMarketAsset, side: 'SELL', prefill })
+                  }
+                />
+
+                <AiSignalAssetCard
+                  asset={featuredMarketAsset}
+                  surface={appTheme.visualMode === 'light' ? 'light' : 'dark'}
+                />
+
+                <GrowwDeltaPanels
+                  key={`india-${featuredMarketAsset.symbol}`}
+                  asset={featuredMarketAsset}
+                  hasPrice={Boolean(
+                    featuredMarketAsset.priceNative > 0 && !featuredMarketAsset.quotePending
+                  )}
+                  defaultTab={marketFolderConfig.defaultPanelTab}
+                  onSelectLimitPrice={(side, priceNative) =>
+                    setTradeModalState({
+                      asset: featuredMarketAsset,
+                      side,
+                      prefill: { orderType: 'LIMIT', limitPriceNative: priceNative },
+                    })
+                  }
+                />
+              </>
+            );
+          })()}
+        </section>
+      )}
+
+      {/* INDIAN MARKET INDICES: NIFTY 50, SENSEX, NIFTY 100, NIFTY 500 — Synced to Flagship Pro Chart */}
       {marketId === 'india' && baseFeed?.indices && baseFeed.indices.length > 0 && (
         <section className="space-y-3" aria-label={t('indianMarketIndices')}>
           <div className="flex flex-wrap items-end justify-between gap-2">
@@ -768,11 +1028,13 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
             </span>
           </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {baseFeed.indices.map((rawIdx) => {
               const baseSim = indexToSimulatedAsset(rawIdx);
               const simAsset = allAssetsMap.get(baseSim.assetId) || baseSim;
               const isPositive = simAsset.changeValue >= 0;
+              const isActiveChart =
+                featuredMarketAsset?.symbol.toUpperCase() === rawIdx.symbol.toUpperCase();
               const formattedVal = new Intl.NumberFormat('en-IN', {
                 minimumFractionDigits: 2,
                 maximumFractionDigits: 2,
@@ -786,7 +1048,11 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
               return (
                 <div
                   key={rawIdx.indexId}
-                  className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4"
+                  className={`rounded-2xl border bg-white p-4 space-y-3 transition-colors ${
+                    isActiveChart
+                      ? 'border-blue-500 ring-1 ring-blue-500/20'
+                      : 'border-slate-200 hover:border-slate-300'
+                  }`}
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
@@ -802,7 +1068,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                         <span className={`font-bold ${idxBadge.toneClass}`}>{idxBadge.label}</span>
                       </div>
                       <div
-                        className="text-2xl sm:text-3xl font-extrabold font-mono tabular-nums text-slate-900 mt-1"
+                        className="text-2xl font-extrabold font-mono tabular-nums text-slate-900 mt-1"
                         dir="ltr"
                       >
                         {formattedVal}
@@ -844,9 +1110,9 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                     </div>
                   </div>
 
-                  {/* High / Low / Prev Close + Visible Demo Buy / Demo Sell for NIFTY 50 & SENSEX */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 pb-2 border-b border-slate-100">
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500 font-mono tabular-nums">
+                  {/* High / Low / Prev Close + Action Controls synced to Flagship Chart */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-slate-100">
+                    <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1 text-xs text-slate-500 font-mono tabular-nums">
                       <span>
                         {t('high')}:{' '}
                         <strong className="text-slate-800" dir="ltr">
@@ -867,47 +1133,46 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedChartSymbol(rawIdx.symbol);
+                          window.setTimeout(() => {
+                            featuredChartRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }, 40);
+                        }}
+                        className={`min-h-[36px] px-3 rounded-xl text-xs font-bold transition-colors ${
+                          isActiveChart
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
+                        }`}
+                      >
+                        {isActiveChart ? 'On Chart ✓' : 'Open Chart'}
+                      </button>
                       <button
                         type="button"
                         onClick={() => setTradeModalState({ asset: simAsset, side: 'BUY' })}
-                        className="min-h-[38px] px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
+                        className="min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
                       >
                         {t('demoBuy')}
                       </button>
                       <button
                         type="button"
                         onClick={() => setTradeModalState({ asset: simAsset, side: 'SELL' })}
-                        className="min-h-[38px] px-3.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors"
+                        className="min-h-[36px] px-3 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold transition-colors"
                       >
                         {t('demoSell')}
                       </button>
                       <button
                         type="button"
                         onClick={() => onSelectAsset(simAsset)}
-                        className="min-h-[38px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
+                        className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors"
                       >
                         {t('details')}
                       </button>
                     </div>
                   </div>
-
-                  <InteractiveChart
-                    marketId="india"
-                    symbol={rawIdx.symbol}
-                    currency="INR"
-                    asset={simAsset}
-                    valueFormat="index"
-                    timeframes={['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
-                    height={230}
-                    compact
-                    assetName={rawIdx.name}
-                    livePrice={simAsset.priceNative}
-                    liveChangePercent={simAsset.changePercent}
-                    liveUpdatedAt={simAsset.lastUpdated}
-                    onBuy={(prefill) => setTradeModalState({ asset: simAsset, side: 'BUY', prefill })}
-                    onSell={(prefill) => setTradeModalState({ asset: simAsset, side: 'SELL', prefill })}
-                  />
                 </div>
               );
             })}
@@ -1168,8 +1433,8 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
         </div>
       )}
 
-      {/* FEATURED TRADINGVIEW TERMINAL CHART + SYMBOL SWITCHER + DEMO TRADING (INDIA STOCKS, US, FOREX & CRYPTO) */}
-      {marketId !== 'bitcoin' && featuredMarketAsset && (
+      {/* FEATURED TRADINGVIEW TERMINAL CHART + SYMBOL SWITCHER + DEMO TRADING (US, FOREX & CRYPTO) */}
+      {marketId !== 'bitcoin' && marketId !== 'india' && featuredMarketAsset && (
         <section
           ref={featuredChartRef}
           className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4 scroll-mt-16"
@@ -1182,13 +1447,11 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
               featuredMarketAsset.dataSource
             );
             const chartCurr =
-              marketId === 'india'
-                ? 'INR'
-                : marketId === 'forex'
-                  ? 'FX'
-                  : marketId === 'crypto'
-                    ? cryptoCurrency
-                    : 'USD';
+              marketId === 'forex'
+                ? 'FX'
+                : marketId === 'crypto'
+                  ? cryptoCurrency
+                  : 'USD';
             const displayPrice =
               marketId === 'crypto' && cryptoCurrency === 'INR'
                 ? formatInr(featuredMarketAsset.priceInr)
@@ -1288,8 +1551,9 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                   symbol={featuredMarketAsset.symbol}
                   currency={chartCurr}
                   asset={featuredMarketAsset}
+                  valueFormat={featuredMarketAsset.isSimulatedIndex ? 'index' : 'currency'}
                   timeframes={['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y']}
-                  height={350}
+                  height={360}
                   assetName={featuredMarketAsset.name}
                   initialTimeframe={appPrefs.defaultTimeframe}
                   initialShowMA={appPrefs.showMA}

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import {
   Bitcoin,
   Briefcase,
@@ -27,9 +27,16 @@ import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { LanguageProvider, useLanguage } from './context/LanguageContext.tsx';
 import { TradingProvider, useTrading } from './context/TradingContext.tsx';
 import { AiSignalsProvider } from './context/AiSignalsContext.tsx';
+import { ProSuiteProvider } from './context/ProSuiteContext.tsx';
 import { AdMobProvider, useAdMob } from './context/AdMobContext.tsx';
 import { AdBannerSlot } from './components/AdBannerSlot.tsx';
 import { AiSignalsAlertBanner, AiSignalsToggleButton } from './components/AiSignalsButton.tsx';
+import {
+  ProAlertsBanner,
+  ProAlertsModal,
+  ProSuiteDrawer,
+  ProSuiteToggleButton,
+} from './components/ProSuiteControls.tsx';
 import { HomeDashboard, type AppScreen } from './components/HomeDashboard.tsx';
 import {
   BitcoinMarket,
@@ -38,13 +45,27 @@ import {
   IndiaMarket,
   UsMarket,
 } from './markets/index.ts';
-import { PortfolioScreen } from './components/PortfolioScreen.tsx';
-import { WatchlistScreen } from './components/WatchlistScreen.tsx';
-import { ProfileSettingsScreen } from './components/ProfileSettingsScreen.tsx';
-import { AssetDetailsPage } from './components/AssetDetailsPage.tsx';
-import { AuthModal, type AuthViewMode } from './components/AuthModal.tsx';
-import { AuthPage } from './components/AuthPage.tsx';
+import type { AuthViewMode } from './components/AuthModal.tsx';
 import { LiveTickerStrip } from './components/LiveTickerStrip.tsx';
+
+const PortfolioScreen = lazy(() =>
+  import('./components/PortfolioScreen.tsx').then((m) => ({ default: m.PortfolioScreen }))
+);
+const WatchlistScreen = lazy(() =>
+  import('./components/WatchlistScreen.tsx').then((m) => ({ default: m.WatchlistScreen }))
+);
+const ProfileSettingsScreen = lazy(() =>
+  import('./components/ProfileSettingsScreen.tsx').then((m) => ({ default: m.ProfileSettingsScreen }))
+);
+const AssetDetailsPage = lazy(() =>
+  import('./components/AssetDetailsPage.tsx').then((m) => ({ default: m.AssetDetailsPage }))
+);
+const AuthModal = lazy(() =>
+  import('./components/AuthModal.tsx').then((m) => ({ default: m.AuthModal }))
+);
+const AuthPage = lazy(() =>
+  import('./components/AuthPage.tsx').then((m) => ({ default: m.AuthPage }))
+);
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall.ts';
 import type { MarketAsset, MarketId } from './types/market.ts';
 import { formatInr } from './utils/formatters.ts';
@@ -255,6 +276,7 @@ const AppShell: React.FC = () => {
                 <Moon className="w-4 h-4 text-blue-600" />
               )}
             </button>
+            <ProSuiteToggleButton surface="light" compact />
             <AiSignalsToggleButton surface="light" compact />
             <button
               type="button"
@@ -371,6 +393,13 @@ const AppShell: React.FC = () => {
             : 'flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 md:pb-10'
         }
       >
+        <Suspense
+          fallback={
+            <div className="p-10 text-center text-xs font-semibold text-slate-500">
+              Loading…
+            </div>
+          }
+        >
         {selectedAsset ? (
           <AssetDetailsPage
             initialAsset={selectedAsset}
@@ -461,6 +490,7 @@ const AppShell: React.FC = () => {
             )}
           </>
         )}
+        </Suspense>
 
         {!isAuthScreenActive && <AdBannerSlot placement="app_bottom" className="mt-6" />}
       </main>
@@ -549,6 +579,10 @@ const AppShell: React.FC = () => {
 
       {/* Customer-controlled AI Signal Alert Banner (unmounted when OFF) */}
       <AiSignalsAlertBanner />
+      {/* Customer-controlled Pro Suite Alert Banner, Controls Drawer & Alerts Modal */}
+      <ProAlertsBanner />
+      <ProSuiteDrawer />
+      <ProAlertsModal />
 
       {/* Auto SL / TP Trigger Notification Toast */}
       {lastTriggerNotice && (
@@ -576,10 +610,12 @@ const AppShell: React.FC = () => {
 
       {/* Auth Login / Registration / Reset Modal */}
       {authModalMode && (
-        <AuthModal
-          initialMode={authModalMode}
-          onClose={() => setAuthModalMode(null)}
-        />
+        <Suspense fallback={null}>
+          <AuthModal
+            initialMode={authModalMode}
+            onClose={() => setAuthModalMode(null)}
+          />
+        </Suspense>
       )}
     </div>
   );
@@ -591,9 +627,11 @@ export default function App() {
       <LanguageProvider>
         <TradingProvider>
           <AiSignalsProvider>
-            <AdMobProvider>
-              <AppShell />
-            </AdMobProvider>
+            <ProSuiteProvider>
+              <AdMobProvider>
+                <AppShell />
+              </AdMobProvider>
+            </ProSuiteProvider>
           </AiSignalsProvider>
         </TradingProvider>
       </LanguageProvider>

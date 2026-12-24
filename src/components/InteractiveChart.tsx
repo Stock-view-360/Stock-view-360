@@ -1347,17 +1347,19 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     void loadChart(false);
   }, [loadChart]);
 
-  // Auto-poll live intraday feeds every 5s with in-flight guard so charts feel brisk across all 5 markets
+  // Auto-poll live intraday feeds every 3s (delayed at 5s) with in-flight guard so Indian/US/FX charts run smoothly like Bitcoin
   useEffect(() => {
     const isIntraday = ['1m', '3m', '5m', '15m', '30m', '1h', '4h'].includes(timeframe);
-    if (!isIntraday || chartData?.quoteStatus !== 'live') return;
+    if (!isIntraday) return;
+    if (chartData?.quoteStatus !== 'live' && chartData?.quoteStatus !== 'delayed') return;
+    const pollMs = chartData.quoteStatus === 'live' ? 3_000 : 5_000;
     const timer = setInterval(() => {
       if (chartPollInFlightRef.current) return;
       chartPollInFlightRef.current = true;
       void loadChart(true).finally(() => {
         chartPollInFlightRef.current = false;
       });
-    }, 5_000);
+    }, pollMs);
     return () => clearInterval(timer);
   }, [timeframe, chartData?.quoteStatus, loadChart]);
 

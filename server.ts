@@ -2869,7 +2869,7 @@ async function getChartFeed(
           points,
         };
         chartCache.set(cacheKey, {
-          expiresAt: Date.now() + (hasBefore ? 300_000 : isIntraday ? 15_000 : 90_000),
+          expiresAt: Date.now() + (hasBefore ? 300_000 : isIntraday ? 3_000 : 90_000),
           data: res,
         });
         return res;
@@ -2960,7 +2960,10 @@ async function getChartFeed(
             hasVolume,
             points,
           };
-          chartCache.set(cacheKey, { expiresAt: Date.now() + (isIntraday ? 18_000 : 120_000), data: res });
+          chartCache.set(cacheKey, {
+            expiresAt: Date.now() + (isIntraday ? (marketStatus.isOpen ? 3_000 : 60_000) : 120_000),
+            data: res,
+          });
           return res;
         }
       }
@@ -3086,7 +3089,7 @@ async function getChartFeed(
             points,
           };
           chartCache.set(cacheKey, {
-            expiresAt: Date.now() + (hasBefore ? 300_000 : isIntraday ? 18_000 : 120_000),
+            expiresAt: Date.now() + (hasBefore ? 300_000 : isIntraday ? (marketStatus.isOpen ? 3_000 : 60_000) : 120_000),
             data: res,
           });
           return res;

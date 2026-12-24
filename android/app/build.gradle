@@ -38,8 +38,8 @@ android {
         applicationId "com.stockview360.demo"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode (project.findProperty("APP_VERSION_CODE")?.toInteger() ?: 36)
-        versionName (project.findProperty("APP_VERSION_NAME")?.toString() ?: "2.9.11")
+        versionCode (project.findProperty("APP_VERSION_CODE")?.toInteger() ?: 38)
+        versionName (project.findProperty("APP_VERSION_NAME")?.toString() ?: "2.10.0")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders = [admobAppId: resolveAdmobAppId()]
         aaptOptions {

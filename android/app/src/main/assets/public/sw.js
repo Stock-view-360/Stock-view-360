@@ -91,7 +91,7 @@ define(['./workbox-7b16fee0'], (function (workbox) { 'use strict';
     "revision": "ac7a3ab6233b5cee71d2753a9be07e3c"
   }, {
     "url": "index.html",
-    "revision": "184c75dfa04f906d03c64e221845ab11"
+    "revision": "15d50c0e3e38461feae2cf5d8071c921"
   }, {
     "url": "favicon.ico",
     "revision": "0030dc1c94e016f40806e3bd71aed223"
@@ -99,10 +99,49 @@ define(['./workbox-7b16fee0'], (function (workbox) { 'use strict';
     "url": "apple-touch-icon.png",
     "revision": "ce9652909a7181ec27b3b54f4450325f"
   }, {
-    "url": "assets/index-DzBAszGc.js",
+    "url": "assets/vendor-react-BW0Gx7i-.js",
     "revision": null
   }, {
-    "url": "assets/index-Bi_BhPNz.css",
+    "url": "assets/vendor-icons-BplLfZXY.js",
+    "revision": null
+  }, {
+    "url": "assets/rolldown-runtime-Dl_DZoUm.js",
+    "revision": null
+  }, {
+    "url": "assets/index-CxwbTTpX.js",
+    "revision": null
+  }, {
+    "url": "assets/index-Ce2OOA2Z.css",
+    "revision": null
+  }, {
+    "url": "assets/feature-chart-WZjX5Epa.js",
+    "revision": null
+  }, {
+    "url": "assets/WatchlistScreen-Bn306y-t.js",
+    "revision": null
+  }, {
+    "url": "assets/TradeJournalPanel-BuUuoY1m.js",
+    "revision": null
+  }, {
+    "url": "assets/SplitChartView-BYdkng7X.js",
+    "revision": null
+  }, {
+    "url": "assets/ProfileSettingsScreen-BY56kQqj.js",
+    "revision": null
+  }, {
+    "url": "assets/PortfolioScreen-DswAW0ky.js",
+    "revision": null
+  }, {
+    "url": "assets/MarketReplayModal-CWVjrvcJ.js",
+    "revision": null
+  }, {
+    "url": "assets/AuthPage-B1f6m_ax.js",
+    "revision": null
+  }, {
+    "url": "assets/AuthModal-DW_Cu7oV.js",
+    "revision": null
+  }, {
+    "url": "assets/AssetDetailsPage-C6JE2-aT.js",
     "revision": null
   }, {
     "url": "assets/aistudio/9f0a77620676a186173903654163057ef2f3f079e72f14a457459957f20805c9_ade450b1.png",

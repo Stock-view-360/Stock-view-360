@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -20,8 +20,14 @@ import {
   UserPlus,
   X,
 } from 'lucide-react';
+import { BookOpenCheck } from 'lucide-react';
 import { useTrading } from '../context/TradingContext.tsx';
 import { useLanguage } from '../context/LanguageContext.tsx';
+import { useProSuite } from '../context/ProSuiteContext.tsx';
+
+const TradeJournalPanel = lazy(() =>
+  import('./TradeJournalPanel.tsx').then((m) => ({ default: m.TradeJournalPanel }))
+);
 import type {
   ClosedPosition,
   ClosePositionReason,
@@ -52,7 +58,7 @@ interface PortfolioScreenProps {
   onOpenAuthModal?: (mode: 'login' | 'register') => void;
 }
 
-type PortfolioTab = 'positions' | 'closed' | 'pending' | 'cancelled' | 'history';
+type PortfolioTab = 'positions' | 'closed' | 'pending' | 'cancelled' | 'history' | 'journal';
 type StatusFilter = 'ALL' | OrderStatus;
 
 function formatOrderPrice(trade: DemoTrade): string {
@@ -95,6 +101,8 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
     refreshHeldPositionQuotes,
   } = useTrading();
   const { t, language } = useLanguage();
+  const { enabled: proSuiteOn, journalEnabled } = useProSuite();
+  const showJournalTab = proSuiteOn && journalEnabled;
   const [authBusy, setAuthBusy] = useState(false);
   const [refreshingQuotes, setRefreshingQuotes] = useState(false);
   const [verifyNotice, setVerifyNotice] = useState<{ ok: boolean; text: string } | null>(null);
@@ -867,6 +875,21 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
             <History className="w-3.5 h-3.5" />
             {t('tradeHistory', { count: trades.length })}
           </button>
+
+          {showJournalTab && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('journal')}
+              className={`px-3.5 py-2 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+                activeTab === 'journal'
+                  ? 'bg-white text-emerald-700 shadow-sm'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <BookOpenCheck className="w-3.5 h-3.5" />
+              Journal &amp; Report
+            </button>
+          )}
         </div>
 
         {activeTab === 'positions' && positions.length > 0 && (
@@ -1225,6 +1248,12 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
             {filteredTrades.map((trade) => renderOrderRow(trade, true))}
           </div>
         ))}
+
+      {showJournalTab && activeTab === 'journal' && (
+        <Suspense fallback={<div className="p-8 text-center text-xs text-slate-500">Loading Journal…</div>}>
+          <TradeJournalPanel closedPositions={closedPositions} />
+        </Suspense>
+      )}
 
       {/* Demo Trade Modal */}
       {tradeModalState && (
