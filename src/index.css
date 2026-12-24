@@ -61,6 +61,22 @@
   animation-play-state: paused;
 }
 
+/* Signature Stock View 360° Observatory surface — architectural hairline grid */
+.sv360-observatory-surface {
+  background-color: #070b14;
+  background-image:
+    radial-gradient(ellipse 75% 55% at 15% 0%, rgba(16, 185, 129, 0.12), transparent 65%),
+    radial-gradient(ellipse 65% 50% at 88% 12%, rgba(56, 189, 248, 0.13), transparent 62%),
+    linear-gradient(to right, rgba(148, 163, 184, 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.055) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 28px 28px, 28px 28px;
+}
+
+.sv360-glass-cell {
+  background-color: rgba(15, 23, 42, 0.58);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+}
+
 /* Global Dark Mode — NEVER overrides standalone market app themes ([data-market-app]) */
 html.pro-dark:not([data-market-app]),
 html.pro-dark:not([data-market-app]) body {

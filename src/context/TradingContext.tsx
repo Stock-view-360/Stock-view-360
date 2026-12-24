@@ -43,6 +43,7 @@ import {
   signOutNativeGoogle,
 } from '../lib/nativeGoogleAuth.ts';
 import {
+  getFallbackAsset,
   getFallbackMarketFeed,
   getFallbackOverview,
   openBinanceFallbackWebSocket,
@@ -279,6 +280,7 @@ interface TradingContextValue {
   signOutUser: () => Promise<void>;
   refreshOverview: () => Promise<void>;
   refreshMarket: (marketId: MarketId) => Promise<void>;
+  refreshHeldPositionQuotes: () => Promise<void>;
   executeDemoOrder: (
     asset: MarketAsset,
     side: 'BUY' | 'SELL',
@@ -328,9 +330,33 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [backendValuation, setBackendValuation] = useState<BackendPortfolioValuation | null>(null);
   const [lastTriggerNotice, setLastTriggerNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const triggerInFlightRef = React.useRef<Set<string>>(new Set());
+  const batchQuotesInFlightRef = React.useRef(false);
+  const pendingLiveTicksRef = React.useRef<Map<string, WsQuoteUpdate>>(new Map());
+  const tickFlushTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const cloudAccountRef = React.useRef<UserAccount | null>(null);
+  const cloudPositionsRef = React.useRef<DemoPosition[]>([]);
+  const cloudClosedPositionsRef = React.useRef<ClosedPosition[]>([]);
+  const cloudTradesRef = React.useRef<DemoTrade[]>([]);
+  const feedsRef = React.useRef<Partial<Record<MarketId, MarketFeedResponse>>>({});
+
+  useEffect(() => {
+    cloudAccountRef.current = cloudAccount;
+  }, [cloudAccount]);
+  useEffect(() => {
+    cloudPositionsRef.current = cloudPositions;
+  }, [cloudPositions]);
+  useEffect(() => {
+    cloudClosedPositionsRef.current = cloudClosedPositions;
+  }, [cloudClosedPositions]);
+  useEffect(() => {
+    cloudTradesRef.current = cloudTrades;
+  }, [cloudTrades]);
 
   const [overview, setOverview] = useState<MarketOverviewSummary | null>(null);
   const [feeds, setFeeds] = useState<Partial<Record<MarketId, MarketFeedResponse>>>({});
+  useEffect(() => {
+    feedsRef.current = feeds;
+  }, [feeds]);
   const [extraAssets, setExtraAssets] = useState<Record<string, MarketAsset>>({});
   const [liveTicks, setLiveTicks] = useState<Record<string, WsQuoteUpdate>>({});
   const [wsConnected, setWsConnected] = useState(false);
@@ -609,9 +635,11 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return unsubscribe;
   }, [loadCloudData, clearCloudPortfolioState]);
 
-  const refreshMarket = useCallback(async (marketId: MarketId) => {
-    setLoadingMarkets((prev) => ({ ...prev, [marketId]: true }));
-    setMarketErrors((prev) => ({ ...prev, [marketId]: null }));
+  const refreshMarket = useCallback(async (marketId: MarketId, silent = false) => {
+    if (!silent) {
+      setLoadingMarkets((prev) => ({ ...prev, [marketId]: true }));
+      setMarketErrors((prev) => ({ ...prev, [marketId]: null }));
+    }
     try {
       let data: MarketFeedResponse | null = null;
       if (hasConfiguredBackend()) {
@@ -630,12 +658,16 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }
       setFeeds((prev) => ({ ...prev, [marketId]: data }));
     } catch (error) {
-      setMarketErrors((prev) => ({
-        ...prev,
-        [marketId]: error instanceof Error ? error.message : 'Unable to fetch market quotes.',
-      }));
+      if (!silent) {
+        setMarketErrors((prev) => ({
+          ...prev,
+          [marketId]: error instanceof Error ? error.message : 'Unable to fetch market quotes.',
+        }));
+      }
     } finally {
-      setLoadingMarkets((prev) => ({ ...prev, [marketId]: false }));
+      if (!silent) {
+        setLoadingMarkets((prev) => ({ ...prev, [marketId]: false }));
+      }
     }
   }, []);
 
@@ -686,26 +718,53 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     let closedByUnmount = false;
     let attempt = 0;
 
-    const applyUpdates = (updates: WsQuoteUpdate[]) => {
-      if (!Array.isArray(updates) || updates.length === 0) return;
+    const flushLiveTicks = () => {
+      tickFlushTimerRef.current = null;
+      if (pendingLiveTicksRef.current.size === 0) return;
+      const batch = Array.from(pendingLiveTicksRef.current.values());
+      pendingLiveTicksRef.current.clear();
       setLiveTicks((prev) => {
+        let changed = false;
         const next = { ...prev };
-        for (const u of updates) {
+        for (const u of batch) {
+          const existing = prev[u.assetId];
           if (
-            u &&
-            typeof u.assetId === 'string' &&
-            typeof u.priceNative === 'number' &&
-            Number.isFinite(u.priceNative) &&
-            u.priceNative > 0 &&
-            typeof u.priceInr === 'number' &&
-            Number.isFinite(u.priceInr) &&
-            u.priceInr > 0
+            !existing ||
+            existing.priceNative !== u.priceNative ||
+            existing.priceInr !== u.priceInr ||
+            existing.changePercent !== u.changePercent ||
+            existing.quoteStatus !== u.quoteStatus ||
+            existing.lastUpdated !== u.lastUpdated
           ) {
             next[u.assetId] = u;
+            changed = true;
           }
         }
-        return next;
+        return changed ? next : prev;
       });
+    };
+
+    const applyUpdates = (updates: WsQuoteUpdate[]) => {
+      if (!Array.isArray(updates) || updates.length === 0) return;
+      let queued = false;
+      for (const u of updates) {
+        if (
+          u &&
+          typeof u.assetId === 'string' &&
+          typeof u.priceNative === 'number' &&
+          Number.isFinite(u.priceNative) &&
+          u.priceNative > 0 &&
+          typeof u.priceInr === 'number' &&
+          Number.isFinite(u.priceInr) &&
+          u.priceInr > 0
+        ) {
+          pendingLiveTicksRef.current.set(u.assetId, u);
+          queued = true;
+        }
+      }
+      if (queued && !tickFlushTimerRef.current) {
+        tickFlushTimerRef.current = setTimeout(flushLiveTicks, 400);
+      }
     };
 
     const startFallbackWs = () => {
@@ -772,6 +831,11 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => {
       closedByUnmount = true;
       if (reconnectTimer) clearTimeout(reconnectTimer);
+      if (tickFlushTimerRef.current) {
+        clearTimeout(tickFlushTimerRef.current);
+        tickFlushTimerRef.current = null;
+      }
+      pendingLiveTicksRef.current.clear();
       clearInterval(pollTimer);
       ws?.close();
       cleanupFallbackWs?.();
@@ -781,9 +845,17 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const resolveAuthErr = useCallback(
     (err: unknown) => {
       const mapped = mapFirebaseAuthErrorKey(err);
+      if (mapped.fallback && mapped.key === 'authErrPopupClosed') {
+        return language === 'hi'
+          ? `${t(mapped.key)} (${mapped.fallback})`
+          : mapped.fallback;
+      }
+      if (mapped.fallback && mapped.key === 'authErrGeneric') {
+        return mapped.fallback;
+      }
       return t(mapped.key);
     },
-    [t]
+    [t, language]
   );
 
   const signInWithGoogle = useCallback(async (): Promise<AuthActionResult> => {
@@ -803,6 +875,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           ? String((error as { code?: unknown }).code || '')
           : '';
       const rawMsg = error instanceof Error ? error.message : String(error || '');
+      console.error('Google sign-in error:', code || rawMsg, error);
       if (code === 'SIGN_IN_CANCELLED' || rawMsg.includes('SIGN_IN_CANCELLED')) {
         const cancelMsg = t('authErrPopupClosed');
         setAuthError(cancelMsg);
@@ -1579,43 +1652,74 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           });
         }
 
-        try {
-          await batch.commit();
-        } catch (error) {
-          handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
-        }
+        // Snapshot current state for safe rollback if background Firestore write fails
+        const prevAccount = cloudAccountRef.current;
+        const prevPositions = cloudPositionsRef.current;
+        const prevClosed = cloudClosedPositionsRef.current;
+        const prevTrades = cloudTradesRef.current;
 
-        setCloudAccount((prev) =>
-          prev
-            ? {
-                ...prev,
-                virtualBalanceInr: mut.newBalanceInr,
-                realizedPnlInr: mut.newRealizedPnlInr,
-                updatedAt: nowIso,
-              }
-            : prev
-        );
+        // Optimistically apply UI state IMMEDIATELY so BUY/SELL/Close feel instant across all 5 markets
+        const nextAccount = prevAccount
+          ? {
+              ...prevAccount,
+              virtualBalanceInr: mut.newBalanceInr,
+              realizedPnlInr: mut.newRealizedPnlInr,
+              updatedAt: nowIso,
+            }
+          : prevAccount;
+        cloudAccountRef.current = nextAccount;
+        setCloudAccount(nextAccount);
+
+        let nextPositions = prevPositions;
         if (mut.deletedPositionAssetId) {
           const delId = sanitizeFirestoreId(mut.deletedPositionAssetId);
-          setCloudPositions((prev) => prev.filter((p) => p.assetId !== delId));
+          nextPositions = prevPositions.filter((p) => p.assetId !== delId);
+          cloudPositionsRef.current = nextPositions;
+          setCloudPositions(nextPositions);
         } else if (mut.upsertedPosition) {
           const up = normalizeClientPosition(mut.upsertedPosition);
-          setCloudPositions((prev) => {
-            const exists = prev.some((p) => p.assetId === up.assetId);
-            return exists ? prev.map((p) => (p.assetId === up.assetId ? up : p)) : [up, ...prev];
-          });
+          const exists = prevPositions.some((p) => p.assetId === up.assetId);
+          nextPositions = exists
+            ? prevPositions.map((p) => (p.assetId === up.assetId ? up : p))
+            : [up, ...prevPositions];
+          cloudPositionsRef.current = nextPositions;
+          setCloudPositions(nextPositions);
         }
+
         if (mut.closedPosition) {
-          setCloudClosedPositions((prev) => [mut.closedPosition!, ...prev].slice(0, 200));
+          const nextClosed = [mut.closedPosition, ...prevClosed].slice(0, 200);
+          cloudClosedPositionsRef.current = nextClosed;
+          setCloudClosedPositions(nextClosed);
         }
+
         if (mut.createdTrade) {
-          setCloudTrades((prev) => [mut.createdTrade!, ...prev]);
-        }
-        if (mut.updatedTrade) {
-          setCloudTrades((prev) =>
-            prev.map((tr) => (tr.id === mut.updatedTrade!.id ? mut.updatedTrade! : tr))
+          const nextTrades = [mut.createdTrade, ...prevTrades];
+          cloudTradesRef.current = nextTrades;
+          setCloudTrades(nextTrades);
+        } else if (mut.updatedTrade) {
+          const nextTrades = prevTrades.map((tr) =>
+            tr.id === mut.updatedTrade!.id ? mut.updatedTrade! : tr
           );
+          cloudTradesRef.current = nextTrades;
+          setCloudTrades(nextTrades);
         }
+
+        // Persist to Firestore asynchronously without blocking the UI interaction
+        void batch.commit().catch((error) => {
+          cloudAccountRef.current = prevAccount;
+          cloudPositionsRef.current = prevPositions;
+          cloudClosedPositionsRef.current = prevClosed;
+          cloudTradesRef.current = prevTrades;
+          setCloudAccount(prevAccount);
+          setCloudPositions(prevPositions);
+          setCloudClosedPositions(prevClosed);
+          setCloudTrades(prevTrades);
+          setLastTriggerNotice({
+            ok: false,
+            message: t('errQuoteUnavailable'),
+          });
+          handleFirestoreError(error, OperationType.WRITE, `users/${uid}`);
+        });
       }
     },
     [
@@ -1694,29 +1798,10 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       };
 
       try {
-        let result: BackendMutationResponse | null = null;
-        let responseOk = true;
-        if (hasConfiguredBackend()) {
-          try {
-            const response = await fetch(apiUrl('/api/demo/orders/execute'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify(orderPayload),
-            });
-            const parsed = await safeReadJson<BackendMutationResponse>(response);
-            if (parsed && typeof parsed.ok === 'boolean') {
-              result = parsed;
-              responseOk = response.ok;
-            }
-          } catch {
-            result = null;
-          }
-        }
-
-        if (!result) {
-          result = calculateExecuteDemoOrder(orderPayload);
-          responseOk = result.ok;
-        }
+        // Compute order instantaneously using the shared deterministic positionEngine
+        // (avoids blocking BUY/SELL on a slow backend round-trip across all 5 markets)
+        const result = calculateExecuteDemoOrder(orderPayload);
+        const responseOk = result.ok;
 
         if (result.createdTrade || result.upsertedPosition || result.deletedPositionAssetId || result.closedPosition) {
           await commitBackendMutation(result, positions.some((p) => p.assetId === safeAssetId));
@@ -1800,59 +1885,20 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const uid = account.uid || 'local-demo-wallet';
 
       try {
-        let result: BackendMutationResponse | null = null;
-        let responseOk = true;
-        if (hasConfiguredBackend()) {
-          try {
-            const response = await fetch(apiUrl('/api/demo/positions/close'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                uid,
-                virtualBalanceInr: account.virtualBalanceInr,
-                realizedPnlInr: account.realizedPnlInr,
-                position: pos,
-                quote: {
-                  assetId: safeAssetId,
-                  symbol: pos.symbol,
-                  name: pos.name,
-                  market: pos.market,
-                  exchange: pos.exchange,
-                  nativeCurrency: pos.nativeCurrency,
-                  priceNative: exitPriceNative,
-                  priceInr: exitPriceInr,
-                  dataSource: live?.dataSource || 'demo',
-                },
-                closeQuantity,
-                reason,
-              }),
-            });
-            const parsed = await safeReadJson<BackendMutationResponse>(response);
-            if (parsed && typeof parsed.ok === 'boolean') {
-              result = parsed;
-              responseOk = response.ok;
-            }
-          } catch {
-            result = null;
-          }
-        }
+        // Compute close instantaneously using shared deterministic positionEngine
+        const result = calculateClosePosition({
+          uid,
+          virtualBalanceInr: account.virtualBalanceInr,
+          realizedPnlInr: account.realizedPnlInr,
+          position: pos,
+          exitPriceNative,
+          exitPriceInr,
+          closeQuantity,
+          reason,
+          dataSource: live?.dataSource || 'demo',
+        });
 
-        if (!result) {
-          result = calculateClosePosition({
-            uid,
-            virtualBalanceInr: account.virtualBalanceInr,
-            realizedPnlInr: account.realizedPnlInr,
-            position: pos,
-            exitPriceNative,
-            exitPriceInr,
-            closeQuantity,
-            reason,
-            dataSource: live?.dataSource || 'demo',
-          });
-          responseOk = result.ok;
-        }
-
-        if (!result || !responseOk || !result.ok) {
+        if (!result || !result.ok) {
           return {
             ok: false,
             status: 'REJECTED',
@@ -1921,66 +1967,17 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const live = allAssetsMap.get(safeAssetId);
       const currNative = live && !live.quotePending && live.priceNative > 0 ? live.priceNative : pos.avgBuyPriceNative;
       const currInr = live && !live.quotePending && live.priceInr > 0 ? live.priceInr : pos.avgBuyPriceInr;
-      const uid = account.uid || 'local-demo-wallet';
 
       try {
-        let res: {
-          ok: boolean;
-          errorCode?: string;
-          message: string;
-          updatedPosition?: DemoPosition;
-        } | null = null;
-        let responseOk = true;
-        if (hasConfiguredBackend()) {
-          try {
-            const response = await fetch(apiUrl('/api/demo/positions/sl-tp'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                uid,
-                position: pos,
-                quote: {
-                  assetId: safeAssetId,
-                  symbol: pos.symbol,
-                  name: pos.name,
-                  market: pos.market,
-                  exchange: pos.exchange,
-                  nativeCurrency: pos.nativeCurrency,
-                  priceNative: currNative,
-                  priceInr: currInr,
-                  dataSource: live?.dataSource || 'demo',
-                },
-                stopLossNative,
-                takeProfitNative,
-              }),
-            });
-            const parsed = await safeReadJson<{
-              ok: boolean;
-              errorCode?: string;
-              message: string;
-              updatedPosition?: DemoPosition;
-            }>(response);
-            if (parsed && typeof parsed.ok === 'boolean') {
-              res = parsed;
-              responseOk = response.ok;
-            }
-          } catch {
-            res = null;
-          }
-        }
+        const res = calculateUpdatePositionSlTp({
+          position: pos,
+          currentPriceNative: currNative,
+          currentPriceInr: currInr,
+          stopLossNative,
+          takeProfitNative,
+        });
 
-        if (!res) {
-          res = calculateUpdatePositionSlTp({
-            position: pos,
-            currentPriceNative: currNative,
-            currentPriceInr: currInr,
-            stopLossNative,
-            takeProfitNative,
-          });
-          responseOk = res.ok;
-        }
-
-        if (!res || !responseOk || !res.ok || !res.updatedPosition) {
+        if (!res || !res.ok || !res.updatedPosition) {
           return {
             ok: false,
             message: res
@@ -2036,43 +2033,15 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       if (target.status !== 'PENDING') {
         return { ok: false, message: t('errCannotCancelExecuted') };
       }
-      const uid = account.uid || 'local-demo-wallet';
 
       try {
-        let result: BackendMutationResponse | null = null;
-        let responseOk = true;
-        if (hasConfiguredBackend()) {
-          try {
-            const response = await fetch(apiUrl('/api/demo/orders/cancel'), {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                uid,
-                virtualBalanceInr: account.virtualBalanceInr,
-                realizedPnlInr: account.realizedPnlInr,
-                order: target,
-              }),
-            });
-            const parsed = await safeReadJson<BackendMutationResponse>(response);
-            if (parsed && typeof parsed.ok === 'boolean') {
-              result = parsed;
-              responseOk = response.ok;
-            }
-          } catch {
-            result = null;
-          }
-        }
+        const result = calculateCancelPendingOrder({
+          virtualBalanceInr: account.virtualBalanceInr,
+          realizedPnlInr: account.realizedPnlInr,
+          order: target,
+        });
 
-        if (!result) {
-          result = calculateCancelPendingOrder({
-            virtualBalanceInr: account.virtualBalanceInr,
-            realizedPnlInr: account.realizedPnlInr,
-            order: target,
-          });
-          responseOk = result.ok;
-        }
-
-        if (!result || !responseOk || !result.ok) {
+        if (!result || !result.ok) {
           return {
             ok: false,
             message: result ? mapEngineErrorMessage(result) : t('errOrderNotFound'),
@@ -2112,93 +2081,55 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     ]
   );
 
-  // Authoritative Backend Valuation & Automatic SL/TP Evaluation (with client positionEngine fallback)
+  // Instant synchronous portfolio valuation & automatic SL/TP evaluation (zero network lag on every tick)
   useEffect(() => {
     if (!isTradingUnlocked || (positions.length === 0 && pendingOrders.length === 0)) {
       setBackendValuation(null);
       return;
     }
 
-    let cancelled = false;
-    const timer = setTimeout(async () => {
-      const quotesByAssetId: Record<string, { priceNative: number; priceInr: number; changePercent: number }> = {};
-      for (const pos of positions) {
-        const live = allAssetsMap.get(pos.assetId);
-        if (live && !live.quotePending && live.priceInr > 0 && live.priceNative > 0) {
-          quotesByAssetId[pos.assetId] = {
-            priceNative: live.priceNative,
-            priceInr: live.priceInr,
-            changePercent: Number.isFinite(live.changePercent) ? live.changePercent : 0,
-          };
-        }
+    const quotesByAssetId: Record<string, { priceNative: number; priceInr: number; changePercent: number }> = {};
+    for (const pos of positions) {
+      const live = allAssetsMap.get(pos.assetId);
+      if (live && !live.quotePending && live.priceInr > 0 && live.priceNative > 0) {
+        quotesByAssetId[pos.assetId] = {
+          priceNative: live.priceNative,
+          priceInr: live.priceInr,
+          changePercent: Number.isFinite(live.changePercent) ? live.changePercent : 0,
+        };
       }
+    }
 
-      let val: BackendPortfolioValuation | null = null;
-      if (hasConfiguredBackend()) {
-        try {
-          const res = await fetch(apiUrl('/api/demo/positions/evaluate'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              uid: account.uid || 'local-demo-wallet',
-              virtualBalanceInr: account.virtualBalanceInr,
-              realizedPnlInr: account.realizedPnlInr,
-              positions,
-              pendingOrders,
-              quotesByAssetId,
-            }),
-          });
-          if (res.ok) {
-            const parsed = await safeReadJson<BackendPortfolioValuation>(res);
-            if (parsed && typeof parsed.totalPortfolioValueInr === 'number') {
-              val = parsed;
+    const val = evaluatePortfolioAndPositions({
+      virtualBalanceInr: account.virtualBalanceInr,
+      realizedPnlInr: account.realizedPnlInr,
+      positions,
+      pendingOrders,
+      quotesByAssetId,
+    });
+
+    setBackendValuation(val);
+
+    if (Array.isArray(val.triggeredCloses) && val.triggeredCloses.length > 0) {
+      for (const trig of val.triggeredCloses) {
+        if (triggerInFlightRef.current.has(trig.assetId)) continue;
+        triggerInFlightRef.current.add(trig.assetId);
+        void closePosition(trig.assetId, undefined, trig.reason)
+          .then((closeRes) => {
+            if (closeRes.ok) {
+              setLastTriggerNotice({
+                ok: true,
+                message: `${trig.reason === 'STOP_LOSS' ? t('stopLossLabel') : t('takeProfitLabel')}: ${closeRes.message}`,
+              });
             }
-          }
-        } catch {
-          val = null;
-        }
+          })
+          .finally(() => {
+            triggerInFlightRef.current.delete(trig.assetId);
+          });
       }
-
-      if (!val) {
-        val = evaluatePortfolioAndPositions({
-          virtualBalanceInr: account.virtualBalanceInr,
-          realizedPnlInr: account.realizedPnlInr,
-          positions,
-          pendingOrders,
-          quotesByAssetId,
-        });
-      }
-
-      if (cancelled) return;
-      setBackendValuation(val);
-
-      if (Array.isArray(val.triggeredCloses) && val.triggeredCloses.length > 0) {
-        for (const trig of val.triggeredCloses) {
-          if (triggerInFlightRef.current.has(trig.assetId)) continue;
-          triggerInFlightRef.current.add(trig.assetId);
-          void closePosition(trig.assetId, undefined, trig.reason)
-            .then((closeRes) => {
-              if (closeRes.ok) {
-                setLastTriggerNotice({
-                  ok: true,
-                  message: `${trig.reason === 'STOP_LOSS' ? t('stopLossLabel') : t('takeProfitLabel')}: ${closeRes.message}`,
-                });
-              }
-            })
-            .finally(() => {
-              triggerInFlightRef.current.delete(trig.assetId);
-            });
-        }
-      }
-    }, 350);
-
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
+    }
   }, [
     isTradingUnlocked,
-    account.uid,
     positions,
     pendingOrders,
     allAssetsMap,
@@ -2207,6 +2138,144 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     closePosition,
     t,
   ]);
+
+  // Fast-lane targeted live quote refresh for EVERY open position (including Indian stocks beyond top 12!)
+  const heldPositionsKey = useMemo(
+    () =>
+      positions
+        .map((p) => `${p.assetId}|${p.market}|${p.symbol}|${p.exchange}`)
+        .sort()
+        .join(';'),
+    [positions]
+  );
+
+  const refreshHeldPositionQuotes = useCallback(async () => {
+    const activePositions = cloudPositionsRef.current;
+    if (activePositions.length === 0 || batchQuotesInFlightRef.current) return;
+    batchQuotesInFlightRef.current = true;
+
+    const payloadAssets = activePositions.slice(0, 25).map((p) => ({
+      assetId: p.assetId,
+      market: p.market,
+      symbol: p.symbol,
+      exchange: p.exchange,
+    }));
+
+    const applyBatch = (batch: WsQuoteUpdate[]) => {
+      if (batch.length === 0) return;
+      setLiveTicks((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const u of batch) {
+          if (
+            !u ||
+            typeof u.assetId !== 'string' ||
+            !Number.isFinite(u.priceNative) ||
+            u.priceNative <= 0 ||
+            !Number.isFinite(u.priceInr) ||
+            u.priceInr <= 0
+          ) {
+            continue;
+          }
+          const existing = prev[u.assetId];
+          if (
+            !existing ||
+            existing.priceNative !== u.priceNative ||
+            existing.priceInr !== u.priceInr ||
+            existing.changePercent !== u.changePercent ||
+            existing.quoteStatus !== u.quoteStatus ||
+            existing.lastUpdated !== u.lastUpdated
+          ) {
+            next[u.assetId] = u;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    };
+
+    try {
+      if (hasConfiguredBackend()) {
+        const res = await fetch(apiUrl('/api/markets/quotes/batch'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ assets: payloadAssets }),
+        });
+        const parsed = await safeReadJson<{ updates?: WsQuoteUpdate[] }>(res);
+        if (res.ok && Array.isArray(parsed?.updates) && parsed.updates.length > 0) {
+          applyBatch(parsed.updates);
+          return;
+        }
+      }
+      // Fallback for standalone/offline-backend mode
+      const fallbackUpdates: WsQuoteUpdate[] = [];
+      await Promise.allSettled(
+        payloadAssets.map(async (item) => {
+          const { asset } = await getFallbackAsset(item.market, item.symbol);
+          if (asset && !asset.quotePending && asset.priceInr > 0 && asset.priceNative > 0) {
+            fallbackUpdates.push({
+              assetId: item.assetId,
+              symbol: item.symbol,
+              market: item.market,
+              priceNative: asset.priceNative,
+              priceUsd: asset.priceUsd,
+              priceInr: asset.priceInr,
+              changeValue: asset.changeValue,
+              changePercent: asset.changePercent,
+              dayHigh: asset.dayHigh,
+              dayLow: asset.dayLow,
+              quoteStatus: asset.quoteStatus || 'delayed',
+              dataSource: asset.dataSource,
+              lastUpdated: asset.lastUpdated || new Date().toISOString(),
+              providerLabel: asset.providerLabel || 'Fallback Quote',
+            });
+          }
+        })
+      );
+      applyBatch(fallbackUpdates);
+    } catch {
+      // Ignore transient poll errors
+    } finally {
+      batchQuotesInFlightRef.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!heldPositionsKey) return;
+    void refreshHeldPositionQuotes();
+    const timer = setInterval(() => {
+      const hasOpenMarket = cloudPositionsRef.current.some((p) => {
+        if (p.market === 'bitcoin' || p.market === 'crypto') return true;
+        return Boolean(feedsRef.current[p.market]?.marketStatus?.isOpen);
+      });
+      if (hasOpenMarket || !wsConnected) {
+        void refreshHeldPositionQuotes();
+      }
+    }, 1_800);
+    return () => clearInterval(timer);
+  }, [heldPositionsKey, wsConnected, refreshHeldPositionQuotes]);
+
+  // Keep open markets with active positions freshly updated every 6s (India, US, Forex, Crypto, Bitcoin)
+  const heldMarketsKey = useMemo(
+    () => Array.from(new Set(positions.map((p) => p.market))).sort().join(','),
+    [positions]
+  );
+  useEffect(() => {
+    if (!heldMarketsKey) return;
+    const heldMarkets = heldMarketsKey.split(',') as MarketId[];
+
+    const timer = setInterval(() => {
+      for (const m of heldMarkets) {
+        const marketStatus = feedsRef.current[m]?.marketStatus;
+        const isLiveMarket = m === 'bitcoin' || m === 'crypto' || marketStatus?.isOpen;
+        if (isLiveMarket || !wsConnected) {
+          void refreshMarket(m, true);
+        }
+      }
+    }, 6_000);
+
+    return () => clearInterval(timer);
+  }, [heldMarketsKey, wsConnected, refreshMarket]);
 
   const toggleWatchlist = useCallback(
     async (asset: MarketAsset) => {
@@ -2409,6 +2478,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
     signOutUser,
     refreshOverview,
     refreshMarket,
+    refreshHeldPositionQuotes,
     executeDemoOrder,
     closePosition,
     updatePositionSlTp,

@@ -112,6 +112,13 @@ import {
   translateDrawingPointsWithYMapper,
 } from '../utils/chartGeometry.ts';
 import { ClosePositionModal } from './ClosePositionModal.tsx';
+import { setAppOrientation } from '../utils/orientation.ts';
+import {
+  computeMarketStructure,
+  computeVisibleHighLow,
+  computeVolumeProfile,
+  detectCandlestickPatterns,
+} from '../utils/chartInsights.ts';
 
 interface InteractiveChartProps {
   marketId: MarketId;
@@ -226,6 +233,26 @@ function getMinPanBars(zoomBars: number): number {
 function isChannelTool(tool: DrawingToolType): tool is 'channel' | 'trendchannel' {
   return tool === 'channel' || tool === 'trendchannel';
 }
+
+const ChartLiveCountdown: React.FC<{ marketId: MarketId; timeframe: ChartTimeframe }> = React.memo(
+  ({ marketId, timeframe }) => {
+    const [now, setNow] = useState<number>(() => Date.now());
+    useEffect(() => {
+      const id = window.setInterval(() => setNow(Date.now()), 1000);
+      return () => window.clearInterval(id);
+    }, []);
+    return <>{formatCandleCountdown(now, marketId, timeframe)}</>;
+  }
+);
+
+const ChartLiveExchangeClock: React.FC<{ marketId: MarketId }> = React.memo(({ marketId }) => {
+  const [now, setNow] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  return <>{formatExchangeClock(now, marketId)}</>;
+});
 
 function isMultiPointTool(tool: DrawingToolType): tool is 'zigzag' | 'channel' | 'trendchannel' {
   return tool === 'zigzag' || tool === 'channel' || tool === 'trendchannel';
@@ -350,8 +377,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     updatePositionSlTp,
     cancelPendingOrder,
   } = useTrading();
-  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
   const liveNowRef = useRef<number>(Date.now());
+  const chartPollInFlightRef = useRef<boolean>(false);
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const canvasBoxRef = useRef<HTMLDivElement | null>(null);
@@ -384,6 +411,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   const [showVWAP, setShowVWAP] = useState(false);
   const [showSupertrend, setShowSupertrend] = useState(false);
   const [showAutoSR, setShowAutoSR] = useState(false);
+  const [showVPVR, setShowVPVR] = useState(!compact);
+  const [showPatterns, setShowPatterns] = useState(!compact);
   const [showVolume, setShowVolume] = useState(initialShowVolume ?? true);
   const [showRSI, setShowRSI] = useState(initialShowRSI ?? !compact);
   const [showMACD, setShowMACD] = useState(initialShowMACD ?? !compact);
@@ -612,6 +641,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           showVWAP?: boolean;
           showSupertrend?: boolean;
           showAutoSR?: boolean;
+          showVPVR?: boolean;
+          showPatterns?: boolean;
           showVolume?: boolean;
           showRSI?: boolean;
           showMACD?: boolean;
@@ -627,6 +658,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         if (typeof parsed.showVWAP === 'boolean') setShowVWAP(parsed.showVWAP);
         if (typeof parsed.showSupertrend === 'boolean') setShowSupertrend(parsed.showSupertrend);
         if (typeof parsed.showAutoSR === 'boolean') setShowAutoSR(parsed.showAutoSR);
+        if (typeof parsed.showVPVR === 'boolean') setShowVPVR(parsed.showVPVR);
+        if (typeof parsed.showPatterns === 'boolean') setShowPatterns(parsed.showPatterns);
         if (typeof parsed.showVolume === 'boolean') setShowVolume(parsed.showVolume);
         if (typeof parsed.showRSI === 'boolean') setShowRSI(parsed.showRSI);
         if (typeof parsed.showMACD === 'boolean') setShowMACD(parsed.showMACD);
@@ -744,6 +777,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           showVWAP,
           showSupertrend,
           showAutoSR,
+          showVPVR,
+          showPatterns,
           showVolume,
           showRSI,
           showMACD,
@@ -767,6 +802,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     showVWAP,
     showSupertrend,
     showAutoSR,
+    showVPVR,
+    showPatterns,
     showVolume,
     showRSI,
     showMACD,
@@ -902,9 +939,12 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   const drawRafRef = useRef<number | null>(null);
   const hitRegionsRef = useRef<HitRegion[]>([]);
   const isFullscreenRef = useRef(isFullscreen);
+  const isLandscapeLockedRef = useRef(isLandscapeLocked);
+  const enteredFsForRotateRef = useRef(false);
   const crosshairLockedRef = useRef(crosshairLocked);
   const lastTouchTsRef = useRef<number>(0);
   isFullscreenRef.current = isFullscreen;
+  isLandscapeLockedRef.current = isLandscapeLocked;
   crosshairLockedRef.current = crosshairLocked;
 
   // Sync live drag SL/TP state with openPos when not actively dragging
@@ -968,6 +1008,10 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         }
         if (isFullscreen) {
           setIsFullscreen(false);
+          setIsLandscapeLocked(false);
+          enteredFsForRotateRef.current = false;
+          void setAppOrientation('portrait');
+          onExitFullscreen?.();
         }
       } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedDrawingId) {
         const tag = (e.target as HTMLElement | null)?.tagName;
@@ -992,14 +1036,43 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     applyDrawingsMutation,
   ]);
 
+  const enterNativeFullscreen = async () => {
+    try {
+      const docEl = document.documentElement as HTMLElement & {
+        requestFullscreen?: () => Promise<void>;
+        webkitRequestFullscreen?: () => Promise<void>;
+      };
+      if (!document.fullscreenElement) {
+        if (typeof docEl.requestFullscreen === 'function') {
+          await docEl.requestFullscreen();
+        } else if (typeof docEl.webkitRequestFullscreen === 'function') {
+          await docEl.webkitRequestFullscreen();
+        }
+      }
+    } catch {
+      // Android WebView or iOS gracefully uses fixed 100dvh portal fullscreen
+    }
+  };
+
+  const exitNativeFullscreen = async () => {
+    try {
+      const doc = document as Document & {
+        exitFullscreen?: () => Promise<void>;
+        webkitExitFullscreen?: () => Promise<void>;
+      };
+      if (document.fullscreenElement) {
+        if (typeof doc.exitFullscreen === 'function') {
+          await doc.exitFullscreen();
+        } else if (typeof doc.webkitExitFullscreen === 'function') {
+          await doc.webkitExitFullscreen();
+        }
+      }
+    } catch {
+      // Ignore if not in native fullscreen
+    }
+  };
+
   const toggleFullscreen = async () => {
-    const orientation =
-      typeof screen !== 'undefined'
-        ? (screen.orientation as ScreenOrientation & {
-            lock?: (mode: string) => Promise<void>;
-            unlock?: () => void;
-          })
-        : undefined;
     if (!isFullscreen) {
       setIsFullscreen(true);
       // Keep mobile screen 100% open for candlesticks; toggle tools rail with 1 tap
@@ -1009,82 +1082,55 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         setShowRSI(false);
         setShowMACD(false);
       }
-      try {
-        const docEl = document.documentElement as HTMLElement & {
-          requestFullscreen?: () => Promise<void>;
-          webkitRequestFullscreen?: () => Promise<void>;
-        };
-        if (!document.fullscreenElement) {
-          if (typeof docEl.requestFullscreen === 'function') {
-            await docEl.requestFullscreen();
-          } else if (typeof docEl.webkitRequestFullscreen === 'function') {
-            await docEl.webkitRequestFullscreen();
-          }
-        }
-      } catch {
-        // Android WebView or iOS gracefully uses fixed 100dvh portal fullscreen
-      }
-      try {
-        orientation?.unlock?.();
-      } catch {
-        // Ignore unsupported orientation API
-      }
+      await enterNativeFullscreen();
+      // Keep screen locked to portrait until the user explicitly taps the Rotate button
     } else {
       setIsFullscreen(false);
       setIsLandscapeLocked(false);
-      try {
-        orientation?.unlock?.();
-      } catch {
-        // Ignore unsupported orientation API
-      }
+      enteredFsForRotateRef.current = false;
+      void setAppOrientation('portrait');
       onExitFullscreen?.();
-      try {
-        const doc = document as Document & {
-          exitFullscreen?: () => Promise<void>;
-          webkitExitFullscreen?: () => Promise<void>;
-        };
-        if (document.fullscreenElement) {
-          if (typeof doc.exitFullscreen === 'function') {
-            await doc.exitFullscreen();
-          } else if (typeof doc.webkitExitFullscreen === 'function') {
-            await doc.webkitExitFullscreen();
-          }
-        }
-      } catch {
-        // Ignore if not in native fullscreen
-      }
+      await exitNativeFullscreen();
     }
   };
 
   const toggleLandscapeRotation = async () => {
-    const orientation =
-      typeof screen !== 'undefined'
-        ? (screen.orientation as ScreenOrientation & {
-            lock?: (mode: string) => Promise<void>;
-            unlock?: () => void;
-          })
-        : undefined;
     if (!isLandscapeLocked) {
-      try {
-        if (typeof orientation?.lock === 'function') {
-          await orientation.lock('landscape');
-          setIsLandscapeLocked(true);
-          return;
+      const wasFullscreen = isFullscreenRef.current;
+      if (!wasFullscreen) {
+        enteredFsForRotateRef.current = true;
+        setIsFullscreen(true);
+        setShowMobileTools(typeof window !== 'undefined' && window.innerWidth >= 768);
+        viewRef.current.wheelHintActive = true;
+        if (compact) {
+          setShowRSI(false);
+          setShowMACD(false);
         }
-      } catch {
-        // Fallback hint below when browser/WebView rejects programmatic lock
+        await enterNativeFullscreen();
+      } else {
+        enteredFsForRotateRef.current = false;
       }
-      setChartToast({
-        ok: true,
-        message: 'Auto-rotation ON — rotate your phone sideways for landscape chart',
-      });
+
+      const mode = await setAppOrientation('landscape');
+      if (mode === 'native' || mode === 'web') {
+        setIsLandscapeLocked(true);
+      } else {
+        setIsLandscapeLocked(false);
+        enteredFsForRotateRef.current = false;
+        setChartToast({
+          ok: true,
+          message: 'Auto-rotate is off. Full-screen chart opened — landscape rotate needs the updated app or a supported mobile browser.',
+        });
+      }
     } else {
-      try {
-        orientation?.unlock?.();
-      } catch {
-        // Ignore
-      }
+      await setAppOrientation('portrait');
       setIsLandscapeLocked(false);
+      if (enteredFsForRotateRef.current) {
+        enteredFsForRotateRef.current = false;
+        setIsFullscreen(false);
+        onExitFullscreen?.();
+        await exitNativeFullscreen();
+      }
     }
   };
 
@@ -1097,6 +1143,9 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     return () => {
       window.removeEventListener('orientationchange', onOrientationOrFsChange);
       document.removeEventListener('fullscreenchange', onOrientationOrFsChange);
+      if (isLandscapeLockedRef.current) {
+        void setAppOrientation('portrait');
+      }
     };
   }, []);
 
@@ -1149,12 +1198,25 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           normalized.hasMore !== false && validPoints.length >= 20 && normalized.dataSource === 'live';
 
         if (silent) {
-          // Preserve any older history already paginated by the user when silent polling refreshes latest candles
+          // Preserve any older history already paginated by the user and skip React re-render if latest candle is unchanged
           setChartData((prev) => {
             if (!prev || prev.symbol !== normalized.symbol || prev.timeframe !== normalized.timeframe) {
               return normalized;
             }
             if (prev.points.length === 0 || validPoints.length === 0) return normalized;
+            const prevLast = prev.points[prev.points.length - 1];
+            const nextLast = validPoints[validPoints.length - 1];
+            if (
+              prevLast.timestamp === nextLast.timestamp &&
+              prevLast.close === nextLast.close &&
+              prevLast.high === nextLast.high &&
+              prevLast.low === nextLast.low &&
+              prevLast.open === nextLast.open &&
+              prevLast.volume === nextLast.volume &&
+              prev.quoteStatus === normalized.quoteStatus
+            ) {
+              return prev;
+            }
             const byTs = new Map<number, ChartPoint>();
             for (const pt of prev.points) byTs.set(pt.timestamp, pt);
             for (const pt of validPoints) byTs.set(pt.timestamp, pt);
@@ -1285,23 +1347,32 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     void loadChart(false);
   }, [loadChart]);
 
-  // Auto-poll intraday feeds every 20s when market is live
+  // Auto-poll live intraday feeds every 5s with in-flight guard so charts feel brisk across all 5 markets
   useEffect(() => {
     const isIntraday = ['1m', '3m', '5m', '15m', '30m', '1h', '4h'].includes(timeframe);
     if (!isIntraday || chartData?.quoteStatus !== 'live') return;
     const timer = setInterval(() => {
-      void loadChart(true);
-    }, 20_000);
+      if (chartPollInFlightRef.current) return;
+      chartPollInFlightRef.current = true;
+      void loadChart(true).finally(() => {
+        chartPollInFlightRef.current = false;
+      });
+    }, 5_000);
     return () => clearInterval(timer);
   }, [timeframe, chartData?.quoteStatus, loadChart]);
 
-  // Real-time 1-second clock tick for exchange time & candlestick close countdown (TradingView / Delta style)
+  // Lightweight ref-only 1s clock tick for canvas countdown (never triggers full-chart React re-render or interrupts active drags)
   useEffect(() => {
     const tick = setInterval(() => {
-      const now = Date.now();
-      liveNowRef.current = now;
-      setLiveNowMs(now);
-      scheduleDrawRef.current();
+      liveNowRef.current = Date.now();
+      if (
+        !liveDragRef.current &&
+        !liveCreateRef.current &&
+        !liveBrushRef.current &&
+        !liveMultiPreviewRef.current
+      ) {
+        scheduleDrawRef.current();
+      }
     }, 1000);
     return () => clearInterval(tick);
   }, []);
@@ -1594,6 +1665,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     showVWAP,
     showSupertrend,
     showAutoSR,
+    showVPVR,
+    showPatterns,
     showVolume,
     showRSI,
     showMACD,
@@ -1646,6 +1719,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     showVWAP,
     showSupertrend,
     showAutoSR,
+    showVPVR,
+    showPatterns,
     showVolume,
     showRSI,
     showMACD,
@@ -1727,7 +1802,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     const H = p.height;
     if (W <= 0 || H <= 0) return;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const targetW = Math.round(W * dpr);
     const targetH = Math.round(H * dpr);
     if (canvas.width !== targetW || canvas.height !== targetH) {
@@ -1749,19 +1824,19 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
     const theme = p.darkTerminal
       ? {
-          bg: '#131722',
-          gridLine: '#1E222D',
-          divider: '#2A2E39',
-          axisText: '#9CA3AF',
-          crosshair: '#787B86',
-          pillText: '#E2E8F0',
-          badgeBg: '#1E222D',
+          bg: '#0A0F1A',
+          gridLine: '#151E2E',
+          divider: '#1E2A40',
+          axisText: '#94A3B8',
+          crosshair: '#38BDF8',
+          pillText: '#F1F5F9',
+          badgeBg: '#131C2E',
         }
       : {
-          bg: '#FFFFFF',
-          gridLine: '#E2E8F0',
+          bg: '#FAFBFD',
+          gridLine: '#E8EDF5',
           divider: '#CBD5E1',
-          axisText: '#64748B',
+          axisText: '#475569',
           crosshair: '#2563EB',
           pillText: '#0F172A',
           badgeBg: '#F1F5F9',
@@ -2021,8 +2096,70 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       drawLineSeries(bbL, getPriceY, BB_COLOR, 1.15);
     }
 
-    // Price Action Rendering (Candles / Hollow / Heikin / OHLC Bars / Area)
+    // Visible-Range Volume Profile (VPVR) + Value Area + Point of Control (drawn subtly behind candles)
     const hasVisibleBars = firstVis <= lastVis && firstVis >= 0 && lastVis < N;
+    if (p.showVPVR && hasVisibleBars && lastVis - firstVis >= 6) {
+      const vp = computeVolumeProfile(rawPts, firstVis, lastVis, 22);
+      if (vp) {
+        const maxProfileW = Math.min(110, Math.max(44, p.plotW * 0.16));
+        ctx.save();
+        // Subtle Value Area band highlight
+        const vaTopY = clamp(getPriceY(vp.valueAreaHigh), p.paneRects.main.top, p.paneRects.main.bottom);
+        const vaBotY = clamp(getPriceY(vp.valueAreaLow), p.paneRects.main.top, p.paneRects.main.bottom);
+        ctx.fillStyle = p.darkTerminal ? 'rgba(56, 189, 248, 0.04)' : 'rgba(14, 165, 233, 0.05)';
+        ctx.fillRect(p.padLeft, Math.min(vaTopY, vaBotY), p.plotW, Math.max(1, Math.abs(vaBotY - vaTopY)));
+
+        for (let k = 0; k < vp.buckets.length; k++) {
+          const b = vp.buckets[k];
+          if (b.totalVol <= 0) continue;
+          const yTop = getPriceY(b.priceHigh);
+          const yBot = getPriceY(b.priceLow);
+          const bh = Math.max(1.5, Math.abs(yBot - yTop) - 1);
+          const y = Math.min(yTop, yBot) + 0.5;
+          const barW = (b.totalVol / vp.maxVol) * maxProfileW;
+          const bullFrac = b.totalVol > 0 ? b.bullVol / b.totalVol : 0.5;
+          const bullW = barW * bullFrac;
+          const bearW = barW - bullW;
+          const isPoc = k === vp.pocBucketIdx;
+          const xStart = plotRight - barW;
+          ctx.fillStyle = isPoc
+            ? 'rgba(245, 158, 11, 0.42)'
+            : 'rgba(8, 153, 129, 0.20)';
+          if (bullW > 0.5) ctx.fillRect(xStart, y, bullW, bh);
+          ctx.fillStyle = isPoc
+            ? 'rgba(245, 158, 11, 0.30)'
+            : 'rgba(242, 54, 69, 0.20)';
+          if (bearW > 0.5) ctx.fillRect(xStart + bullW, y, bearW, bh);
+        }
+
+        // Crisp dashed Point of Control (POC) horizontal anchor line
+        const pocY = Math.round(getPriceY(vp.pocPrice)) + 0.5;
+        if (pocY >= p.paneRects.main.top + 4 && pocY <= p.paneRects.main.bottom - 4) {
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.72)';
+          ctx.lineWidth = 1;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(p.padLeft, pocY);
+          ctx.lineTo(plotRight, pocY);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.font = '700 8.5px "JetBrains Mono", ui-monospace, monospace';
+          const pocLbl = `POC ${p.formatAxisPrice(vp.pocPrice)}`;
+          const tw = ctx.measureText(pocLbl).width + 6;
+          ctx.fillStyle = p.darkTerminal ? 'rgba(245, 158, 11, 0.22)' : 'rgba(245, 158, 11, 0.18)';
+          ctx.beginPath();
+          ctx.roundRect(plotRight - tw - 4, pocY - 14, tw, 12, 3);
+          ctx.fill();
+          ctx.fillStyle = p.darkTerminal ? '#FCD34D' : '#92400E';
+          ctx.textAlign = 'right';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(pocLbl, plotRight - 7, pocY - 8);
+        }
+        ctx.restore();
+      }
+    }
+
+    // Price Action Rendering (Razor-sharp pixel-snapped Candles / Hollow / Heikin / OHLC Bars / Line / Baseline / Area)
     const visFirstClose = hasVisibleBars ? pts[firstVis].close : pts[N - 1].close;
     const visLastClose = hasVisibleBars ? pts[lastVis].close : pts[N - 1].close;
     const visIsUp = visLastClose >= visFirstClose;
@@ -2039,7 +2176,20 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         ctx.strokeStyle = visIsUp ? BULL_COLOR : BEAR_COLOR;
         ctx.lineWidth = 2.2;
         ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
         ctx.stroke();
+
+        // Live terminal beacon dot at latest visible bar
+        const lx = getBarX(lastVis);
+        const ly = getPriceY(pts[lastVis].close);
+        ctx.fillStyle = visIsUp ? 'rgba(8,153,129,0.22)' : 'rgba(242,54,69,0.22)';
+        ctx.beginPath();
+        ctx.arc(lx, ly, 7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = visIsUp ? BULL_COLOR : BEAR_COLOR;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 3.2, 0, Math.PI * 2);
+        ctx.fill();
       }
     } else if (p.chartStyle === 'baseline') {
       if (hasVisibleBars) {
@@ -2109,32 +2259,45 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           else ctx.lineTo(cx, cy);
         }
         ctx.strokeStyle = visIsUp ? BULL_COLOR : BEAR_COLOR;
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 2.3;
         ctx.lineJoin = 'round';
+        ctx.lineCap = 'round';
         ctx.stroke();
 
         const grad = ctx.createLinearGradient(0, p.paneRects.main.top, 0, p.paneRects.main.bottom);
         const baseRgb = visIsUp ? '8,153,129' : '242,54,69';
-        grad.addColorStop(0, `rgba(${baseRgb},0.28)`);
-        grad.addColorStop(1, `rgba(${baseRgb},0.02)`);
+        grad.addColorStop(0, `rgba(${baseRgb},0.32)`);
+        grad.addColorStop(0.65, `rgba(${baseRgb},0.10)`);
+        grad.addColorStop(1, `rgba(${baseRgb},0.01)`);
         ctx.lineTo(getBarX(lastVis), p.paneRects.main.bottom);
         ctx.lineTo(getBarX(firstVis), p.paneRects.main.bottom);
         ctx.closePath();
         ctx.fillStyle = grad;
+        ctx.fill();
+
+        const lx = getBarX(lastVis);
+        const ly = getPriceY(pts[lastVis].close);
+        ctx.fillStyle = `rgba(${baseRgb},0.26)`;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 7.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = visIsUp ? BULL_COLOR : BEAR_COLOR;
+        ctx.beginPath();
+        ctx.arc(lx, ly, 3.2, 0, Math.PI * 2);
         ctx.fill();
       }
     } else if (p.chartStyle === 'bars') {
       const tickHalf = Math.max(2, candleW * 0.45);
       for (let i = firstVis; i <= lastVis; i++) {
         const pt = pts[i];
-        const cx = getBarX(i);
+        const cx = Math.round(getBarX(i)) + 0.5;
         const yHigh = getPriceY(pt.high);
         const yLow = getPriceY(pt.low);
-        const yOpen = getPriceY(pt.open);
-        const yClose = getPriceY(pt.close);
+        const yOpen = Math.round(getPriceY(pt.open)) + 0.5;
+        const yClose = Math.round(getPriceY(pt.close)) + 0.5;
         const color = pt.close >= pt.open ? BULL_COLOR : BEAR_COLOR;
         ctx.strokeStyle = color;
-        ctx.lineWidth = Math.max(1.3, Math.min(2.2, candleW * 0.25));
+        ctx.lineWidth = Math.max(1.2, Math.min(2.2, candleW * 0.25));
         ctx.beginPath();
         ctx.moveTo(cx, yHigh);
         ctx.lineTo(cx, yLow);
@@ -2146,33 +2309,69 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       }
     } else {
       const isHollowMode = p.chartStyle === 'hollow';
+      const useRoundBody = candleW >= 6;
+      const wickW = Math.max(1, Math.min(1.6, candleW * 0.19));
       for (let i = firstVis; i <= lastVis; i++) {
         const pt = pts[i];
-        const cx = getBarX(i);
+        const cx = Math.round(getBarX(i)) + 0.5;
         const yHigh = getPriceY(pt.high);
         const yLow = getPriceY(pt.low);
         const yOpen = getPriceY(pt.open);
         const yClose = getPriceY(pt.close);
         const isBull = pt.close >= pt.open;
+        const isLatestBar = i === N - 1;
         const color = isBull ? BULL_COLOR : BEAR_COLOR;
 
+        // Pixel-aligned crisp wick
         ctx.strokeStyle = color;
-        ctx.lineWidth = Math.max(1, Math.min(1.8, candleW * 0.22));
+        ctx.lineWidth = wickW;
         ctx.beginPath();
         ctx.moveTo(cx, yHigh);
         ctx.lineTo(cx, yLow);
         ctx.stroke();
 
+        const bodyX = Math.round(cx - candleW / 2);
         const bodyTop = Math.min(yOpen, yClose);
         const bodyH = Math.max(1.8, Math.abs(yClose - yOpen));
+        const bodyW = Math.max(1.8, Math.round(candleW));
+
         if (isHollowMode && isBull) {
           ctx.fillStyle = theme.bg;
-          ctx.fillRect(cx - candleW / 2, bodyTop, candleW, bodyH);
-          ctx.lineWidth = 1.2;
-          ctx.strokeRect(cx - candleW / 2, bodyTop, candleW, bodyH);
+          ctx.beginPath();
+          if (useRoundBody) ctx.roundRect(bodyX, bodyTop, bodyW, bodyH, 1.3);
+          else ctx.rect(bodyX, bodyTop, bodyW, bodyH);
+          ctx.fill();
+          ctx.lineWidth = 1.25;
+          ctx.stroke();
         } else {
-          ctx.fillStyle = color;
-          ctx.fillRect(cx - candleW / 2, bodyTop, candleW, bodyH);
+          if (p.darkTerminal && bodyH >= 8 && bodyW >= 5) {
+            const cGrad = ctx.createLinearGradient(0, bodyTop, 0, bodyTop + bodyH);
+            if (isBull) {
+              cGrad.addColorStop(0, '#10B981');
+              cGrad.addColorStop(1, '#047857');
+            } else {
+              cGrad.addColorStop(0, '#F43F5E');
+              cGrad.addColorStop(1, '#BE123C');
+            }
+            ctx.fillStyle = cGrad;
+          } else {
+            ctx.fillStyle = color;
+          }
+          ctx.beginPath();
+          if (useRoundBody) ctx.roundRect(bodyX, bodyTop, bodyW, bodyH, 1.4);
+          else ctx.rect(bodyX, bodyTop, bodyW, bodyH);
+          ctx.fill();
+        }
+
+        // Crisp subtle live highlight border on the active forming candle
+        if (isLatestBar && candleW >= 4) {
+          ctx.save();
+          ctx.strokeStyle = isBull ? 'rgba(16, 185, 129, 0.55)' : 'rgba(244, 63, 94, 0.55)';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.roundRect(bodyX - 1.5, bodyTop - 1.5, bodyW + 3, bodyH + 3, 2.2);
+          ctx.stroke();
+          ctx.restore();
         }
       }
     }
@@ -2718,6 +2917,86 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
       supports.forEach((s, idx) => drawSRLine(s, `S${idx + 1}`, 'rgba(16, 185, 129, 0.85)'));
       resistances.forEach((r, idx) => drawSRLine(r, `R${idx + 1}`, 'rgba(239, 68, 68, 0.85)'));
+    }
+
+    // Visible-Range High & Low Swing Callouts (signature TradingView / Bloomberg precision touch)
+    if (hasVisibleBars && lastVis - firstVis >= 4 && p.paneRects.main.height >= 140) {
+      const hl = computeVisibleHighLow(rawPts, firstVis, lastVis);
+      if (hl) {
+        const drawSwingTag = (barIdx: number, priceVal: number, kind: 'H' | 'L') => {
+          const sx = getBarX(barIdx);
+          const sy = getPriceY(priceVal);
+          if (sx < p.padLeft || sx > plotRight) return;
+          const lbl = `${kind}: ${p.formatAxisPrice(priceVal)}`;
+          ctx.save();
+          ctx.font = '700 9px "JetBrains Mono", ui-monospace, monospace';
+          const tw = ctx.measureText(lbl).width + 8;
+          const isHigh = kind === 'H';
+          const tagY = isHigh
+            ? Math.max(p.paneRects.main.top + 10, sy - 16)
+            : Math.min(p.paneRects.main.bottom - 10, sy + 16);
+          const tagX = clamp(sx - tw / 2, p.padLeft + 3, plotRight - tw - 3);
+          ctx.strokeStyle = isHigh ? 'rgba(16, 185, 129, 0.5)' : 'rgba(244, 63, 94, 0.5)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy + (isHigh ? -2 : 2));
+          ctx.lineTo(sx, tagY + (isHigh ? 6 : -6));
+          ctx.stroke();
+          ctx.fillStyle = p.darkTerminal ? 'rgba(15, 23, 42, 0.88)' : 'rgba(255, 255, 255, 0.92)';
+          ctx.strokeStyle = isHigh ? 'rgba(8, 153, 129, 0.65)' : 'rgba(242, 54, 69, 0.65)';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(tagX, tagY - 7, tw, 14, 3);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = isHigh ? '#089981' : '#F23645';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(lbl, tagX + tw / 2, tagY + 0.5);
+          ctx.restore();
+        };
+        drawSwingTag(hl.highIdx, hl.highPrice, 'H');
+        if (hl.lowIdx !== hl.highIdx || hl.lowPrice < hl.highPrice) {
+          drawSwingTag(hl.lowIdx, hl.lowPrice, 'L');
+        }
+      }
+    }
+
+    // Classic Candlestick Pattern Markers (pure OHLC geometry — NOT AI Buy/Sell signals)
+    if (p.showPatterns && hasVisibleBars && lastVis - firstVis >= 5 && p.paneRects.main.height >= 160) {
+      const patterns = detectCandlestickPatterns(rawPts, firstVis, lastVis, 6);
+      ctx.save();
+      ctx.font = '700 8.5px "JetBrains Mono", ui-monospace, monospace';
+      for (const m of patterns) {
+        const mx = getBarX(m.index);
+        if (mx < p.padLeft + 14 || mx > plotRight - 14) continue;
+        const myBase = getPriceY(m.anchorPrice);
+        const isBull = m.polarity === 'bull';
+        const isBear = m.polarity === 'bear';
+        const color = isBull ? BULL_COLOR : isBear ? BEAR_COLOR : '#94A3B8';
+        const dirY = isBull ? 1 : -1;
+        const triY = clamp(
+          myBase + dirY * 11,
+          p.paneRects.main.top + 12,
+          p.paneRects.main.bottom - 14
+        );
+        // Tiny directional triangle
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.moveTo(mx, triY - dirY * 4);
+        ctx.lineTo(mx - 3.5, triY + dirY * 2.5);
+        ctx.lineTo(mx + 3.5, triY + dirY * 2.5);
+        ctx.closePath();
+        ctx.fill();
+        // Compact label (only when candle spacing is comfortable so it never crowds)
+        if (stepW >= 5.5) {
+          ctx.textAlign = 'center';
+          ctx.textBaseline = isBull ? 'top' : 'bottom';
+          ctx.fillStyle = p.darkTerminal ? (isBull ? '#6EE7B7' : isBear ? '#FDA4AF' : '#CBD5E1') : color;
+          ctx.fillText(m.shortLabel, mx, triY + dirY * 4);
+        }
+      }
+      ctx.restore();
     }
 
     const liveDrag = liveDragRef.current;
@@ -3746,6 +4025,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     showVWAP,
     showSupertrend,
     showAutoSR,
+    showVPVR,
+    showPatterns,
     showVolume,
     showRSI,
     showMACD,
@@ -4563,7 +4844,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       const selDr = list.find((d) => d.id === selId);
       if (selDr) {
         let bestIdx = -1;
-        let bestDist = 22;
+        let bestDist = 26;
         for (let pi = 0; pi < selDr.points.length; pi++) {
           const pt = selDr.points[pi];
           const hx = selDr.tool === 'hline' ? p.padLeft + p.plotW * 0.5 : getX(rBar(pt));
@@ -6559,20 +6840,20 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
   const palette = darkTerminal
     ? {
-        shellBg: 'bg-[#131722] text-slate-100 border-[#2A2E39]',
-        toolbarBg: 'bg-[#181C27] border-[#2A2E39]',
-        dockBg: 'bg-[#161A25] border-[#2A2E39]',
-        btnIdle: 'text-slate-300 hover:bg-[#2A2E39] hover:text-white',
+        shellBg: 'bg-[#0A0F1A] text-slate-100 border-[#1E2A40]',
+        toolbarBg: 'bg-[#0F1626] border-[#1E2A40]',
+        dockBg: 'bg-[#0C1220] border-[#1E2A40]',
+        btnIdle: 'text-slate-300 hover:bg-[#1B263B] hover:text-white',
         btnActive: 'bg-[#2962FF] text-white',
-        indActive: 'bg-[#2A2E39] text-white border-[#434651]',
-        indIdle: 'text-slate-400 hover:text-slate-200 border-transparent hover:bg-[#212633]',
+        indActive: 'bg-[#1A253B] text-white border-[#334566]',
+        indIdle: 'text-slate-400 hover:text-slate-100 border-transparent hover:bg-[#162033]',
         mutedText: 'text-slate-400',
-        hudBg: 'bg-[#131722]/85',
-        menuBg: 'bg-[#1E222D] border-[#2A2E39] text-slate-100 shadow-2xl',
-        inputBg: 'bg-[#131722] border-[#363A45] text-white',
+        hudBg: 'bg-[#0A0F1A]/88',
+        menuBg: 'bg-[#11192B] border-[#25334D] text-slate-100 shadow-2xl',
+        inputBg: 'bg-[#0A0F1A] border-[#2D3E5E] text-white',
       }
     : {
-        shellBg: 'bg-white text-slate-900 border-slate-200',
+        shellBg: 'bg-[#FAFBFD] text-slate-900 border-slate-200',
         toolbarBg: 'bg-slate-50 border-slate-200',
         dockBg: 'bg-slate-50 border-slate-200',
         btnIdle: 'text-slate-600 hover:bg-slate-200/70 hover:text-slate-900',
@@ -6580,7 +6861,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         indActive: 'bg-white text-blue-700 border-slate-300 shadow-xs',
         indIdle: 'text-slate-600 hover:text-slate-900 border-transparent hover:bg-slate-200/60',
         mutedText: 'text-slate-500',
-        hudBg: 'bg-white/90',
+        hudBg: 'bg-[#FAFBFD]/92',
         menuBg: 'bg-white border-slate-200 text-slate-900 shadow-xl',
         inputBg: 'bg-white border-slate-300 text-slate-900',
       };
@@ -6594,11 +6875,20 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     (showVWAP ? 1 : 0) +
     (showSupertrend ? 1 : 0) +
     (showAutoSR ? 1 : 0) +
+    (showVPVR ? 1 : 0) +
+    (showPatterns ? 1 : 0) +
     (showVolume ? 1 : 0) +
     (showRSI ? 1 : 0) +
     (showMACD ? 1 : 0) +
     (showATR ? 1 : 0) +
     (showStoch ? 1 : 0);
+
+  const marketStructure = useMemo(() => {
+    if (points.length < 4 || compact) return null;
+    const count = Math.max(4, Math.min(points.length, hudState.visibleCount || 60));
+    const startIdx = Math.max(0, points.length - count);
+    return computeMarketStructure(points, startIdx, points.length - 1);
+  }, [points, hudState.visibleCount, compact]);
 
   const draftRiskReward = useMemo(() => {
     if (!draftOrder.active || !draftOrder.slPriceChart || !draftOrder.tpPriceChart) return null;
@@ -6699,7 +6989,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
               dir="ltr"
               title="Time left until current candle closes"
             >
-              {formatCandleCountdown(liveNowMs, marketId, timeframe)}
+              <ChartLiveCountdown marketId={marketId} timeframe={timeframe} />
             </span>
           </div>
 
@@ -6757,13 +7047,19 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             <button
               type="button"
               onClick={() => void toggleLandscapeRotation()}
-              title={isLandscapeLocked ? 'Auto Rotate' : 'Rotate Landscape'}
-              aria-label={isLandscapeLocked ? 'Auto Rotate' : 'Rotate Landscape'}
-              className={`min-w-[34px] min-h-[34px] rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+              title={isLandscapeLocked ? 'Rotate Back to Portrait' : 'Rotate Chart to Landscape'}
+              aria-label={isLandscapeLocked ? 'Rotate Back to Portrait' : 'Rotate Chart to Landscape'}
+              aria-pressed={isLandscapeLocked}
+              className={`min-w-[34px] min-h-[34px] px-2 rounded-lg inline-flex items-center justify-center gap-1 shrink-0 text-xs font-bold whitespace-nowrap transition-colors ${
                 isLandscapeLocked ? palette.btnActive : palette.btnIdle
               }`}
             >
-              <RotateCw className="w-4 h-4" />
+              {isLandscapeLocked ? (
+                <RotateCcw className="w-4 h-4" />
+              ) : (
+                <RotateCw className="w-4 h-4" />
+              )}
+              <span className="hidden sm:inline">{isLandscapeLocked ? 'Portrait' : 'Rotate'}</span>
             </button>
 
             <button
@@ -6857,14 +7153,14 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
               dir="ltr"
             >
               <Clock className="w-3 h-3" />
-              {formatExchangeClock(liveNowMs, marketId)}
+              <ChartLiveExchangeClock marketId={marketId} />
             </span>
             <span
               className="font-mono tabular-nums px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400 font-bold text-[10px]"
               dir="ltr"
               title="Time left until current candle closes"
             >
-              {formatCandleCountdown(liveNowMs, marketId, timeframe)}
+              <ChartLiveCountdown marketId={marketId} timeframe={timeframe} />
             </span>
             {effectiveUpdatedAt && (
               <span className={`hidden md:inline-flex items-center gap-1 font-mono tabular-nums ${palette.mutedText}`} dir="ltr">
@@ -6957,6 +7253,24 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
           <button
             type="button"
+            onClick={() => void toggleLandscapeRotation()}
+            title={isLandscapeLocked ? 'Rotate Back to Portrait' : 'Rotate Chart to Landscape'}
+            aria-label={isLandscapeLocked ? 'Rotate Back to Portrait' : 'Rotate Chart to Landscape'}
+            aria-pressed={isLandscapeLocked}
+            className={`min-w-[36px] min-h-[36px] px-2 rounded-lg inline-flex items-center justify-center gap-1 text-xs font-bold transition-colors whitespace-nowrap shrink-0 ${
+              isLandscapeLocked ? palette.btnActive : palette.btnIdle
+            }`}
+          >
+            {isLandscapeLocked ? (
+              <RotateCcw className="w-4 h-4" />
+            ) : (
+              <RotateCw className="w-4 h-4" />
+            )}
+            <span className="hidden lg:inline">{isLandscapeLocked ? 'Portrait' : 'Rotate'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => void toggleFullscreen()}
             title={t('fullScreen')}
             aria-label={t('fullScreen')}
@@ -6986,6 +7300,78 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             })}
           </span>
           <span className="text-[11px] opacity-85 hidden sm:inline">{t('demoSimulationTag')}</span>
+        </div>
+      )}
+
+      {/* Signature Objective OHLC Market Structure Strip (hidden in compact & fullscreen for max candle space) */}
+      {!isFullscreen && !compact && marketStructure && (
+        <div
+          className={`px-3 sm:px-4 py-1 border-b text-[10.5px] font-mono tabular-nums flex items-center justify-between gap-3 overflow-x-auto no-scrollbar ${
+            darkTerminal
+              ? 'bg-[#0C1322] border-[#1E2A40] text-slate-300'
+              : 'bg-slate-50/90 border-slate-200 text-slate-700'
+          }`}
+          dir="ltr"
+        >
+          <div className="flex items-center gap-3 whitespace-nowrap shrink-0">
+            <span className="inline-flex items-center gap-1.5 font-sans font-semibold">
+              <span className={palette.mutedText}>Structure:</span>
+              <span
+                className={
+                  marketStructure.trend === 'Uptrend'
+                    ? 'text-[#089981] font-bold'
+                    : marketStructure.trend === 'Downtrend'
+                      ? 'text-[#F23645] font-bold'
+                      : 'text-amber-500 font-bold'
+                }
+              >
+                {marketStructure.trend}
+              </span>
+            </span>
+            <span className={palette.mutedText}>·</span>
+            <span>
+              <span className={palette.mutedText}>Move </span>
+              <span
+                className={
+                  marketStructure.changePct >= 0
+                    ? 'text-[#089981] font-bold'
+                    : 'text-[#F23645] font-bold'
+                }
+              >
+                {marketStructure.changePct >= 0 ? '+' : ''}
+                {marketStructure.changePct.toFixed(2)}%
+              </span>
+            </span>
+            <span className={palette.mutedText}>·</span>
+            <span>
+              <span className={palette.mutedText}>Range </span>
+              <span className="font-bold">{marketStructure.rangePct.toFixed(2)}%</span>
+            </span>
+            <span className="hidden sm:inline text-slate-500">·</span>
+            <span className="hidden sm:inline">
+              <span className={palette.mutedText}>Avg Bar </span>
+              <span className="font-bold">{marketStructure.avgBarRangePct.toFixed(2)}%</span>
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2 whitespace-nowrap shrink-0">
+            <span className="text-[#089981] font-bold">{marketStructure.bullCount}G</span>
+            <div className="w-16 h-1.5 rounded-full bg-slate-600/40 overflow-hidden flex">
+              <div
+                className="h-full bg-[#089981]"
+                style={{
+                  width: `${(marketStructure.bullCount / Math.max(1, marketStructure.totalBars)) * 100}%`,
+                }}
+              />
+              <div
+                className="h-full bg-[#F23645]"
+                style={{
+                  width: `${(marketStructure.bearCount / Math.max(1, marketStructure.totalBars)) * 100}%`,
+                }}
+              />
+            </div>
+            <span className="text-[#F23645] font-bold">{marketStructure.bearCount}R</span>
+          </div>
         </div>
       )}
 
@@ -7247,8 +7633,97 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
+            {/* 1-Tap Pro Indicator Presets */}
+            <div className="grid grid-cols-4 gap-1 pb-1.5 border-b border-slate-700/30">
+              {[
+                {
+                  label: 'Clean',
+                  apply: () => {
+                    setShowMA(false);
+                    setShowEMA(false);
+                    setShowBB(false);
+                    setShowVWAP(false);
+                    setShowSupertrend(false);
+                    setShowAutoSR(false);
+                    setShowVPVR(false);
+                    setShowPatterns(false);
+                    setShowVolume(true);
+                    setShowRSI(false);
+                    setShowMACD(false);
+                    setShowATR(false);
+                    setShowStoch(false);
+                  },
+                },
+                {
+                  label: 'Scalp',
+                  apply: () => {
+                    setShowMA(false);
+                    setShowEMA(true);
+                    setShowBB(false);
+                    setShowVWAP(true);
+                    setShowSupertrend(false);
+                    setShowAutoSR(false);
+                    setShowVPVR(true);
+                    setShowPatterns(true);
+                    setShowVolume(true);
+                    setShowRSI(false);
+                    setShowMACD(false);
+                    setShowATR(false);
+                    setShowStoch(false);
+                  },
+                },
+                {
+                  label: 'Swing',
+                  apply: () => {
+                    setShowMA(true);
+                    setShowEMA(false);
+                    setShowBB(true);
+                    setShowVWAP(false);
+                    setShowSupertrend(false);
+                    setShowAutoSR(true);
+                    setShowVPVR(true);
+                    setShowPatterns(true);
+                    setShowVolume(true);
+                    setShowRSI(true);
+                    setShowMACD(false);
+                    setShowATR(false);
+                    setShowStoch(false);
+                  },
+                },
+                {
+                  label: 'Trend',
+                  apply: () => {
+                    setShowMA(false);
+                    setShowEMA(true);
+                    setShowBB(false);
+                    setShowVWAP(false);
+                    setShowSupertrend(true);
+                    setShowAutoSR(true);
+                    setShowVPVR(true);
+                    setShowPatterns(false);
+                    setShowVolume(true);
+                    setShowRSI(false);
+                    setShowMACD(true);
+                    setShowATR(false);
+                    setShowStoch(false);
+                  },
+                },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={preset.apply}
+                  className={`py-1 rounded-md text-[10.5px] font-bold border border-blue-500/30 text-blue-400 hover:bg-blue-500/15 transition-colors`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
             <div className="grid grid-cols-1 gap-1">
               {[
+                { key: 'vpvr', label: 'Volume Profile (VPVR + POC)', active: showVPVR, toggle: () => setShowVPVR((v) => !v), dot: '#F59E0B' },
+                { key: 'pat', label: 'Candle Patterns (OHLC)', active: showPatterns, toggle: () => setShowPatterns((v) => !v), dot: '#14B8A6' },
                 { key: 'ma', label: `SMA (${indicatorConfig.smaFast}/${indicatorConfig.smaSlow})`, active: showMA, toggle: () => setShowMA((v) => !v), dot: MA20_COLOR },
                 { key: 'ema', label: `EMA (${indicatorConfig.emaFast}/${indicatorConfig.emaSlow})`, active: showEMA, toggle: () => setShowEMA((v) => !v), dot: EMA9_COLOR },
                 { key: 'bb', label: `Bollinger (${indicatorConfig.bbPeriod}, ${indicatorConfig.bbMult})`, active: showBB, toggle: () => setShowBB((v) => !v), dot: BB_COLOR },

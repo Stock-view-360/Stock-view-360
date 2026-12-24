@@ -33,6 +33,10 @@ import {
 } from '../data/demoMarketCatalog.ts';
 import { MARKET_APP_THEMES } from '../markets/themes.ts';
 import { AiSignalInlineBadge, AiSignalsMarketPanel } from './AiSignalsPanel.tsx';
+import { LiveTickFlash } from './LiveTickValue.tsx';
+import { MarketHeatMosaic } from './MarketHeatMosaic.tsx';
+import { GlobalSessionRibbon } from './GlobalSessionRibbon.tsx';
+import { MarketCompareRadar } from './MarketCompareRadar.tsx';
 import type { MarketAsset, MarketId, MarketIndex } from '../types/market.ts';
 import { getLiveMarketSession } from '../utils/marketHours.ts';
 import {
@@ -356,7 +360,13 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
         </div>
         <div className="flex items-baseline justify-between gap-2 w-full font-mono tabular-nums" dir="ltr">
           <span className="text-sm font-extrabold text-slate-900 truncate">
-            {hasQuote ? formatNativeAssetPrice(asset) : '—'}
+            {hasQuote ? (
+              <LiveTickFlash value={asset.priceNative}>
+                {formatNativeAssetPrice(asset)}
+              </LiveTickFlash>
+            ) : (
+              '—'
+            )}
           </span>
           <span
             className={`text-[11px] font-bold inline-flex items-center gap-0.5 shrink-0 ${
@@ -390,7 +400,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
         </div>
         <div className="flex items-baseline justify-between gap-2 font-mono tabular-nums" dir="ltr">
           <span className="text-sm sm:text-base font-extrabold text-slate-900 truncate">
-            {idx.value.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            <LiveTickFlash value={idx.value}>
+              {idx.value.toLocaleString(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </LiveTickFlash>
           </span>
           <span
             className={`text-[11px] font-bold inline-flex items-center gap-0.5 shrink-0 ${
@@ -514,9 +526,10 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
 
   return (
     <div className="space-y-5">
-      {/* Unified Command Header: Demo Wallet + Global Search + Market Jump Strip */}
-      <section className="rounded-2xl border border-slate-200 bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 p-4 sm:p-5 text-white shadow-sm space-y-4">
+      {/* Unified 360° Observatory Command Header */}
+      <section className="sv360-observatory-surface rounded-2xl border border-slate-800/90 p-4 sm:p-5 text-white shadow-sm space-y-4">
         {isTradingUnlocked ? (
+          <>
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-center gap-3.5 min-w-0">
               <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl overflow-hidden shrink-0 bg-[#030A26] ring-1 ring-white/20">
@@ -532,7 +545,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
                 </div>
                 <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
                   <span className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums tracking-tight" dir="ltr">
-                    {formatInr(portfolioMetrics.totalPortfolioValueInr)}
+                    <LiveTickFlash value={portfolioMetrics.totalPortfolioValueInr} tone="dark">
+                      {formatInr(portfolioMetrics.totalPortfolioValueInr)}
+                    </LiveTickFlash>
                   </span>
                   <span
                     className={`inline-flex items-center gap-0.5 text-xs font-mono tabular-nums font-bold ${
@@ -541,7 +556,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
                     dir="ltr"
                   >
                     {isTotalUp ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownRight className="w-3.5 h-3.5" />}
-                    {formatSignedInr(portfolioMetrics.totalPnlInr)} ({formatSignedPercent(portfolioMetrics.totalPnlPercent)})
+                    <LiveTickFlash value={portfolioMetrics.totalPnlInr} tone="dark">
+                      {formatSignedInr(portfolioMetrics.totalPnlInr)} ({formatSignedPercent(portfolioMetrics.totalPnlPercent)})
+                    </LiveTickFlash>
                   </span>
                 </div>
               </div>
@@ -575,6 +592,43 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
               </button>
             </div>
           </div>
+          {portfolioMetrics.totalPortfolioValueInr > 0 && (() => {
+            const cashRatio = Math.max(
+              0,
+              Math.min(
+                100,
+                (portfolioMetrics.cashBalanceInr / portfolioMetrics.totalPortfolioValueInr) * 100
+              )
+            );
+            const investedRatio = Math.max(0, 100 - cashRatio);
+            return (
+              <div className="sv360-glass-cell rounded-xl px-3.5 py-2 flex flex-wrap items-center justify-between gap-3 text-[11px]">
+                <div className="flex items-center gap-2.5 flex-1 min-w-[180px]">
+                  <span className="text-slate-400 font-semibold shrink-0">Allocation</span>
+                  <div className="flex-1 h-2 rounded-full bg-slate-800 overflow-hidden flex">
+                    <div
+                      className="h-full bg-sky-400 transition-all duration-300"
+                      style={{ width: `${cashRatio}%` }}
+                    />
+                    <div
+                      className="h-full bg-emerald-400 transition-all duration-300"
+                      style={{ width: `${investedRatio}%` }}
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 font-mono tabular-nums shrink-0" dir="ltr">
+                  <span className="text-sky-300 font-semibold">
+                    Cash {cashRatio.toFixed(0)}%
+                  </span>
+                  <span className="text-slate-600">·</span>
+                  <span className="text-emerald-300 font-semibold">
+                    Invested {investedRatio.toFixed(0)}%
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
+          </>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -733,6 +787,9 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
             })}
           </div>
         </div>
+
+        {/* Live 24-Hour Global Session Timeline Ribbon (real IST + DST-aware US window) */}
+        <GlobalSessionRibbon nowMs={clockNow} onJumpMarket={(mId) => onNavigate(mId)} />
       </section>
 
       {/* ALL 5 INDEPENDENT MARKET LAUNCHER CARDS — VISIBLE TOGETHER ON ONE HOME PAGE */}
@@ -895,6 +952,23 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
         </div>
       </section>
 
+      {/* Signature Cross-Market Heat Mosaic (completely unique visual centerpiece across all 5 markets) */}
+      <MarketHeatMosaic
+        assets={[
+          ...indiaIndices.map((idx) => indexToSimulatedAsset(idx)),
+          ...usIndices.map((idx) => indexToSimulatedAsset(idx)),
+          bitcoinAsset,
+          ...indiaAssets,
+          ...usAssets,
+          ...cryptoAssets,
+          ...forexAssets,
+        ]}
+        onSelectAsset={onSelectAsset}
+      />
+
+      {/* Signature 5-Market Normalized Relative Strength Comparison Radar */}
+      <MarketCompareRadar onOpenMarket={(mId) => onNavigate(mId)} />
+
       {/* Isolated cross-market AI Smart Buy & Sell Signals (renders null & computes nothing when OFF) */}
       <AiSignalsMarketPanel
         title="AI Smart Buy & Sell Signals · All 5 Markets"
@@ -958,9 +1032,11 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
             </div>
             <div className="flex flex-wrap items-baseline gap-3 font-mono tabular-nums" dir="ltr">
               <span className="text-2xl sm:text-3xl font-extrabold text-slate-900">
-                {bitcoinAsset.priceUsd && bitcoinAsset.priceUsd > 0
-                  ? formatUsd(bitcoinAsset.priceUsd)
-                  : formatNativeAssetPrice(bitcoinAsset)}
+                <LiveTickFlash value={bitcoinAsset.priceUsd || bitcoinAsset.priceNative}>
+                  {bitcoinAsset.priceUsd && bitcoinAsset.priceUsd > 0
+                    ? formatUsd(bitcoinAsset.priceUsd)
+                    : formatNativeAssetPrice(bitcoinAsset)}
+                </LiveTickFlash>
               </span>
               <span className="text-sm font-bold text-slate-600">
                 {bitcoinAsset.priceInr > 0 ? formatInr(bitcoinAsset.priceInr) : ''}

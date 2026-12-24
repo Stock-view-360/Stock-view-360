@@ -30,10 +30,13 @@ import {
   formatInr,
   formatNativeAssetPrice,
   formatQuoteTimestamp,
+  formatSignedInr,
+  formatSignedPercent,
   sanitizeFirestoreId,
   translateMarketName,
   translateQuoteStatus,
 } from '../utils/formatters.ts';
+import { LiveTickFlash } from './LiveTickValue.tsx';
 import {
   addSimulatedStopOrder,
   calcLiquidationPrice,
@@ -73,7 +76,9 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
     getReservedSellQuantity,
     getAvailableSellQuantity,
     allAssetsMap,
+    positionMetrics,
     executeDemoOrder,
+    refreshHeldPositionQuotes,
     signInWithEmail,
     registerWithEmail,
     signInWithGoogle,
@@ -613,6 +618,7 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
               : ''),
         });
         setStep('done');
+        void refreshHeldPositionQuotes();
       } else {
         setFeedback(result);
         setStep('entry');
@@ -1889,6 +1895,67 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                 </h4>
                 <p className="text-xs text-slate-600">{feedback.message}</p>
               </div>
+
+              {openPos && (() => {
+                const metric = positionMetrics[openPos.assetId];
+                const isLongPos = openPos.positionSide === 'LONG';
+                const liveCurrInr =
+                  metric?.currentPriceInr ??
+                  (liveAsset.priceInr > 0 ? liveAsset.priceInr : openPos.avgBuyPriceInr);
+                const livePnlInr =
+                  metric?.unrealizedPnlInr ??
+                  (isLongPos
+                    ? (liveCurrInr - openPos.avgBuyPriceInr) * openPos.quantity
+                    : (openPos.avgBuyPriceInr - liveCurrInr) * openPos.quantity);
+                const livePnlPct =
+                  metric?.unrealizedPnlPercent ??
+                  (openPos.usedMarginInr > 0 ? (livePnlInr / openPos.usedMarginInr) * 100 : 0);
+                const isPnlUp = livePnlInr >= 0;
+                const isFeedLive =
+                  liveAsset.market === 'bitcoin' ||
+                  liveAsset.market === 'crypto' ||
+                  liveAsset.quoteStatus === 'live';
+
+                return (
+                  <div
+                    className={`rounded-xl border p-3.5 text-start space-y-2 ${
+                      isPnlUp
+                        ? 'border-emerald-200 bg-emerald-50/70'
+                        : 'border-red-200 bg-red-50/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-700">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            isFeedLive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                          }`}
+                        />
+                        {isFeedLive ? 'LIVE P&L' : 'P&L'} · {isLongPos ? t('positionSideLong') : t('positionSideShort')}
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-600" dir="ltr">
+                        <LiveTickFlash value={liveCurrInr}>{formatInr(liveCurrInr)}</LiveTickFlash>
+                      </span>
+                    </div>
+                    <div
+                      dir="ltr"
+                      className={`text-xl font-extrabold font-mono tabular-nums ${
+                        isPnlUp ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      <LiveTickFlash value={livePnlInr}>
+                        {formatSignedInr(livePnlInr)} ({formatSignedPercent(livePnlPct)})
+                      </LiveTickFlash>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px] text-slate-600 font-mono tabular-nums">
+                      <span>Avg: {formatInr(openPos.avgBuyPriceInr)}</span>
+                      <span>
+                        Qty: {openPos.quantity} {liveAsset.symbol}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })()}
 
               <div className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 text-xs space-y-1.5">
                 <div className="flex items-center justify-between">

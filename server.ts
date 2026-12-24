@@ -47,10 +47,10 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = 3000;
-const QUOTE_CACHE_TTL_MS = 18_000;
-const FEED_CACHE_TTL_MS = 25_000;
+const QUOTE_CACHE_TTL_MS = 1_500;
+const FEED_CACHE_TTL_MS = 6_000;
 const DIRECTORY_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
-const BACKGROUND_POLL_INTERVAL_MS = 15_000;
+const BACKGROUND_POLL_INTERVAL_MS = 6_000;
 
 interface CacheEntry<T> {
   expiresAt: number;
@@ -1442,7 +1442,7 @@ async function getForexMarketFeed(): Promise<MarketFeedResponse> {
           providerLabel: 'Yahoo Finance FX Spot',
         };
 
-        liveTickStore.set(updated.assetId, {
+        queueWsBroadcast({
           assetId: updated.assetId,
           symbol: updated.symbol,
           market: 'forex',
@@ -1471,9 +1471,9 @@ async function getForexMarketFeed(): Promise<MarketFeedResponse> {
         lastUpdated: newestIso > new Date(0).toISOString() ? newestIso : new Date().toISOString(),
         usdInrRate: liveUsdInr,
         wsSupported: true,
-        pollIntervalMs: 15_000,
+        pollIntervalMs: 6_000,
         notice: marketStatus.isOpen
-          ? 'Live intraday Major, Minor & Exotic/INR currency pairs (polled every 15s + WS push).'
+          ? 'Live intraday Major, Minor & Exotic/INR currency pairs (polled every 6s + WS push).'
           : 'Forex weekend close: displaying last official Friday FX closing rates.',
         assets,
       };
@@ -1890,7 +1890,7 @@ async function hydrateAssetPageWithYahoo(
       providerLabel: q.quoteStatus === 'closed' ? 'NSE/BSE/US Close (Yahoo API)' : 'Yahoo Finance 1m Feed',
     };
 
-    liveTickStore.set(updated.assetId, {
+    queueWsBroadcast({
       assetId: updated.assetId,
       symbol: updated.symbol,
       market: marketId,
@@ -2108,7 +2108,7 @@ async function getUsStocksMarketFeed(): Promise<MarketFeedResponse> {
         lastUpdated: latestQuote?.lastUpdated || new Date().toISOString(),
         usdInrRate,
         wsSupported: true,
-        pollIntervalMs: 15_000,
+        pollIntervalMs: 6_000,
         notice,
         assets: combined,
       };
@@ -2362,7 +2362,7 @@ async function getIndiaStocksMarketFeed(): Promise<MarketFeedResponse> {
       };
 
       const simId = updatedIdx.assetId || `india_INDEX_${updatedIdx.symbol}`;
-      liveTickStore.set(simId, {
+      queueWsBroadcast({
         assetId: simId,
         symbol: updatedIdx.symbol,
         market: 'india',
@@ -2415,7 +2415,7 @@ async function getIndiaStocksMarketFeed(): Promise<MarketFeedResponse> {
         lastUpdated: latestTs,
         usdInrRate,
         wsSupported: true,
-        pollIntervalMs: 15_000,
+        pollIntervalMs: 6_000,
         notice,
         indices,
         assets: combined,
@@ -3313,29 +3313,37 @@ async function getChartFeed(
   };
 }
 
+let backgroundPollRunning = false;
 function startBackgroundPoller() {
   setInterval(async () => {
-    if (!wss || wss.clients.size === 0) return;
+    if (backgroundPollRunning || !wss || wss.clients.size === 0) return;
+    backgroundPollRunning = true;
     try {
       const fxStatus = getMarketStatus('forex');
       const usStatus = getMarketStatus('us');
       const indiaStatus = getMarketStatus('india');
+      const tasks: Promise<unknown>[] = [];
 
       if (fxStatus.isOpen) {
         marketCache.delete('market_forex');
-        await getForexMarketFeed();
+        tasks.push(getForexMarketFeed());
       }
       if (usStatus.isOpen) {
         marketCache.delete('market_us');
-        await getUsStocksMarketFeed();
+        tasks.push(getUsStocksMarketFeed());
       }
       if (indiaStatus.isOpen) {
         marketCache.delete('market_india');
-        await getIndiaStocksMarketFeed();
+        tasks.push(getIndiaStocksMarketFeed());
+      }
+      if (tasks.length > 0) {
+        await Promise.allSettled(tasks);
       }
       flushWsUpdates();
     } catch {
       // Ignore transient poll error
+    } finally {
+      backgroundPollRunning = false;
     }
   }, BACKGROUND_POLL_INTERVAL_MS);
 }
@@ -3555,6 +3563,99 @@ async function startServer() {
     } catch (error) {
       res.status(500).json({
         error: 'Unable to fetch market quotes',
+        details: error instanceof Error ? error.message : 'Unknown error',
+      });
+    }
+  });
+
+  app.post('/api/markets/quotes/batch', async (req, res) => {
+    const rawAssets = Array.isArray(req.body?.assets) ? req.body.assets : [];
+    const safeAssets = rawAssets
+      .filter(
+        (item: unknown): item is { assetId: string; market: MarketId; symbol: string; exchange?: string } =>
+          Boolean(item && typeof item === 'object') &&
+          typeof (item as { assetId?: unknown }).assetId === 'string' &&
+          typeof (item as { symbol?: unknown }).symbol === 'string' &&
+          ['india', 'us', 'forex', 'bitcoin', 'crypto'].includes(String((item as { market?: unknown }).market))
+      )
+      .slice(0, 25);
+
+    if (safeAssets.length === 0) {
+      res.json({ updates: [] });
+      return;
+    }
+
+    try {
+      const { rate: usdInrRate } = await getLiveUsdInrRate();
+      const updates: WsQuoteUpdate[] = [];
+      const yahooTargets: Array<{
+        key: string;
+        yahooSymbol: string;
+        marketId: MarketId;
+        assetId: string;
+        symbol: string;
+      }> = [];
+
+      for (const item of safeAssets) {
+        if (item.market === 'bitcoin' || item.market === 'crypto') {
+          const tick = liveTickStore.get(item.assetId);
+          if (tick && tick.priceInr > 0 && tick.priceNative > 0) {
+            updates.push(tick);
+            continue;
+          }
+        }
+        yahooTargets.push({
+          key: item.assetId,
+          yahooSymbol: toYahooSymbol(item.market, item.symbol, item.exchange),
+          marketId: item.market,
+          assetId: item.assetId,
+          symbol: item.symbol,
+        });
+      }
+
+      if (yahooTargets.length > 0) {
+        const quoteMap = await fetchYahooQuotesBatch(yahooTargets, 6);
+        for (const t of yahooTargets) {
+          const q = quoteMap.get(t.key);
+          if (!q || !Number.isFinite(q.price) || q.price <= 0) continue;
+          const isFx = t.marketId === 'forex';
+          const isUs = t.marketId === 'us';
+          const isCrypto = t.marketId === 'crypto' || t.marketId === 'bitcoin';
+          const decimals = isFx ? (t.symbol.includes('JPY') || t.symbol.includes('INR') ? 2 : 4) : 2;
+          const priceNative = Number(q.price.toFixed(decimals));
+          const priceInr = isUs || isCrypto
+            ? Number((q.price * usdInrRate).toFixed(2))
+            : isFx
+              ? t.symbol.toUpperCase().endsWith('/INR')
+                ? Number(q.price.toFixed(2))
+                : Number((q.price * usdInrRate).toFixed(2))
+              : Number(q.price.toFixed(2));
+          const update: WsQuoteUpdate = {
+            assetId: t.assetId,
+            symbol: t.symbol,
+            market: t.marketId,
+            priceNative,
+            priceUsd: isUs || isCrypto ? priceNative : undefined,
+            priceInr,
+            changeValue: Number(q.changeValue.toFixed(isFx ? 4 : 2)),
+            changePercent: Number(q.changePercent.toFixed(2)),
+            dayHigh: Number(q.dayHigh.toFixed(decimals)),
+            dayLow: Number(q.dayLow.toFixed(decimals)),
+            quoteStatus: q.quoteStatus,
+            dataSource: 'live',
+            lastUpdated: q.lastUpdatedIso,
+            providerLabel: q.quoteStatus === 'closed' ? 'Session Close (Yahoo API)' : 'Yahoo Finance 1m Live',
+          };
+          updates.push(update);
+          queueWsBroadcast(update);
+        }
+        flushWsUpdates();
+      }
+
+      res.json({ updates, usdInrRate });
+    } catch (error) {
+      res.status(500).json({
+        error: 'Unable to refresh batch quotes',
         details: error instanceof Error ? error.message : 'Unknown error',
       });
     }

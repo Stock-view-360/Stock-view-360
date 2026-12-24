@@ -36,11 +36,36 @@ import { EditSlTpModal } from './EditSlTpModal.tsx';
 import { MarketAppTopBar } from './MarketAppChrome.tsx';
 import { MARKET_APP_THEMES } from '../markets/themes.ts';
 import { AiSignalAssetCard } from './AiSignalsPanel.tsx';
+import { LiveTickFlash } from './LiveTickValue.tsx';
 
 interface AssetDetailsPageProps {
   initialAsset: MarketAsset;
   onBack: () => void;
 }
+
+const LiveSessionInlineCountdown: React.FC<{ market: MarketAsset['market'] }> = React.memo(({ market }) => {
+  const [now, setNow] = useState<number>(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const s = getLiveMarketSession(market, now);
+  return (
+    <span
+      className={`text-xs font-bold ${
+        s.tone === 'emerald'
+          ? 'text-emerald-700'
+          : s.tone === 'cyan'
+            ? 'text-cyan-700'
+            : s.tone === 'amber'
+              ? 'text-amber-700'
+              : 'text-slate-600'
+      }`}
+    >
+      · {s.shortLabel} ({s.countdownText})
+    </span>
+  );
+});
 
 export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
   initialAsset,
@@ -147,14 +172,87 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
   const isUp = (asset.changePercent ?? 0) >= 0;
   const hasPrice = typeof asset.priceInr === 'number' && Number.isFinite(asset.priceInr) && asset.priceInr > 0 && !asset.quotePending;
   const quoteBadge = translateQuoteStatus(t, asset.quoteStatus, asset.dataSource);
-  const [clockNow, setClockNow] = useState<number>(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setClockNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  const liveSession = getLiveMarketSession(asset.market, clockNow);
+  const liveSession = useMemo(
+    () => getLiveMarketSession(asset.market, Date.now()),
+    [asset.market]
+  );
   const marketTheme = MARKET_APP_THEMES[asset.market];
+
+  // Silent 2.5s live quote refresh for the viewed chart asset when open (even if no position is open yet)
+  useEffect(() => {
+    const isLive = asset.market === 'bitcoin' || asset.market === 'crypto' || liveSession.isOpen;
+    if (!isLive || !hasConfiguredBackend()) return;
+    let inFlight = false;
+    const timer = window.setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const res = await fetch(apiUrl('/api/markets/quotes/batch'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            assets: [
+              {
+                assetId: safeId,
+                market: asset.market,
+                symbol: asset.symbol,
+                exchange: asset.exchange,
+              },
+            ],
+          }),
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            updates?: Array<{
+              priceNative: number;
+              priceInr: number;
+              priceUsd?: number;
+              changeValue: number;
+              changePercent: number;
+              dayHigh: number;
+              dayLow: number;
+              quoteStatus: MarketAsset['quoteStatus'];
+              dataSource: MarketAsset['dataSource'];
+              lastUpdated: string;
+              providerLabel: string;
+            }>;
+          };
+          const u = data?.updates?.[0];
+          if (u && u.priceInr > 0 && u.priceNative > 0) {
+            setFetchedAsset((prev) => {
+              if (
+                prev.priceNative === u.priceNative &&
+                prev.priceInr === u.priceInr &&
+                prev.lastUpdated === u.lastUpdated
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                priceNative: u.priceNative,
+                priceInr: u.priceInr,
+                priceUsd: u.priceUsd ?? prev.priceUsd,
+                changeValue: u.changeValue,
+                changePercent: u.changePercent,
+                dayHigh: u.dayHigh,
+                dayLow: u.dayLow,
+                quoteStatus: u.quoteStatus,
+                dataSource: u.dataSource,
+                lastUpdated: u.lastUpdated,
+                providerLabel: u.providerLabel,
+                quotePending: false,
+              };
+            });
+          }
+        }
+      } catch {
+        // Ignore transient poll errors
+      } finally {
+        inFlight = false;
+      }
+    }, 2_500);
+    return () => window.clearInterval(timer);
+  }, [safeId, asset.market, asset.symbol, asset.exchange, liveSession.isOpen]);
 
   return (
     <div className={`min-h-screen flex flex-col ${marketTheme.canvasBg}`}>
@@ -176,19 +274,7 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
               <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">{asset.symbol}</h1>
               <span className="text-xs font-semibold text-slate-500">· {asset.exchange}</span>
               <span className={`text-xs font-bold ${quoteBadge.toneClass}`}>· {quoteBadge.label}</span>
-              <span
-                className={`text-xs font-bold ${
-                  liveSession.tone === 'emerald'
-                    ? 'text-emerald-700'
-                    : liveSession.tone === 'cyan'
-                      ? 'text-cyan-700'
-                      : liveSession.tone === 'amber'
-                        ? 'text-amber-700'
-                        : 'text-slate-600'
-                }`}
-              >
-                · {liveSession.shortLabel} ({liveSession.countdownText})
-              </span>
+              <LiveSessionInlineCountdown market={asset.market} />
             </div>
             <p className="text-xs sm:text-sm text-slate-600 truncate">
               {asset.name} · {translateMarketName(t, asset.market)} · {asset.sectorOrCategory}
@@ -278,9 +364,11 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
           ) : hasPrice ? (
             <>
               <div className="text-3xl sm:text-4xl font-extrabold font-mono tabular-nums text-slate-900 mt-1" dir="ltr">
-                {asset.isSimulatedIndex
-                  ? (typeof asset.priceNative === 'number' && Number.isFinite(asset.priceNative) ? asset.priceNative : 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                  : formatNativeAssetPrice(asset)}
+                <LiveTickFlash value={asset.priceNative}>
+                  {asset.isSimulatedIndex
+                    ? (typeof asset.priceNative === 'number' && Number.isFinite(asset.priceNative) ? asset.priceNative : 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                    : formatNativeAssetPrice(asset)}
+                </LiveTickFlash>
               </div>
               <div className="flex flex-wrap items-center gap-3 mt-1.5">
                 <span
@@ -359,6 +447,87 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Instant Live Open Position & P&L Strip right above the chart (visible immediately after BUY/SELL) */}
+      {openPos && (() => {
+        const metric = positionMetrics[openPos.assetId];
+        const isLong = openPos.positionSide === 'LONG';
+        const currPriceInr = metric?.currentPriceInr ?? (hasPrice ? asset.priceInr : openPos.avgBuyPriceInr);
+        const pnlInr =
+          metric?.unrealizedPnlInr ??
+          (isLong
+            ? (currPriceInr - openPos.avgBuyPriceInr) * openPos.quantity
+            : (openPos.avgBuyPriceInr - currPriceInr) * openPos.quantity);
+        const pnlPct =
+          metric?.unrealizedPnlPercent ??
+          (openPos.usedMarginInr > 0 ? (pnlInr / openPos.usedMarginInr) * 100 : 0);
+        const isPosUp = pnlInr >= 0;
+        const isFeedLive =
+          asset.market === 'bitcoin' ||
+          asset.market === 'crypto' ||
+          asset.quoteStatus === 'live' ||
+          liveSession.isOpen;
+
+        return (
+          <div
+            className={`rounded-2xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 ${
+              isPosUp
+                ? 'border-emerald-200 bg-emerald-50/80'
+                : 'border-red-200 bg-red-50/80'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0">
+              <span
+                className={`text-[11px] font-extrabold px-2 py-0.5 rounded-md border ${
+                  isLong
+                    ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                    : 'bg-red-100 text-red-800 border-red-200'
+                }`}
+              >
+                {isLong ? t('positionSideLong') : t('positionSideShort')} · {openPos.quantity}
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-xs text-slate-600 font-mono tabular-nums" dir="ltr">
+                <span
+                  className={`w-2 h-2 rounded-full ${
+                    isFeedLive ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400'
+                  }`}
+                />
+                {formatInr(openPos.avgBuyPriceInr)} →{' '}
+                <LiveTickFlash value={currPriceInr} className="font-bold text-slate-900">
+                  {formatInr(currPriceInr)}
+                </LiveTickFlash>
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div
+                dir="ltr"
+                className={`text-base sm:text-lg font-extrabold font-mono tabular-nums ${
+                  isPosUp ? 'text-emerald-700' : 'text-red-700'
+                }`}
+              >
+                <LiveTickFlash value={pnlInr}>
+                  {formatSignedInr(pnlInr)} ({formatSignedPercent(pnlPct)})
+                </LiveTickFlash>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowSlTpModal(true)}
+                className="min-h-[34px] px-2.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-bold text-slate-800"
+              >
+                SL/TP
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowCloseModal(true)}
+                className="min-h-[34px] px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-bold"
+              >
+                {t('closePositionBtn')}
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Interactive Intraday & Multi-Day TradingView Price Chart */}
       <InteractiveChart
@@ -479,7 +648,7 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
               <div>
                 <div className="text-[11px] text-slate-500 font-sans">{t('currentPriceLabel')}</div>
                 <div className="font-bold text-blue-700 mt-0.5" dir="ltr">
-                  {formatInr(currPriceInr)}
+                  <LiveTickFlash value={currPriceInr}>{formatInr(currPriceInr)}</LiveTickFlash>
                 </div>
               </div>
               <div>
@@ -494,7 +663,9 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
                   dir="ltr"
                   className={`font-extrabold mt-0.5 ${isPosUp ? 'text-emerald-600' : 'text-red-600'}`}
                 >
-                  {formatSignedInr(pnlInr)} ({formatSignedPercent(pnlPct)})
+                  <LiveTickFlash value={pnlInr}>
+                    {formatSignedInr(pnlInr)} ({formatSignedPercent(pnlPct)})
+                  </LiveTickFlash>
                 </div>
               </div>
             </div>

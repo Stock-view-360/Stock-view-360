@@ -238,7 +238,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
 
   // Adaptive low-latency polling when market is open (complements live WebSocket stream)
   useEffect(() => {
-    const pollMs = activeFeed?.pollIntervalMs || 20_000;
+    const pollMs = activeFeed?.pollIntervalMs || 6_000;
     const isOpen = liveSession.isOpen || liveSession.isExtended;
     if (!isOpen) return;
 
@@ -248,7 +248,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
       } else {
         void fetchPagedMarket(true);
       }
-    }, Math.max(12_000, pollMs));
+    }, Math.max(5_000, pollMs));
 
     return () => clearInterval(timer);
   }, [marketId, activeFeed?.pollIntervalMs, liveSession.isOpen, liveSession.isExtended, fetchPagedMarket, refreshMarket]);

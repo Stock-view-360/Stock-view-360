@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Archive,
@@ -44,6 +44,7 @@ import type { AppScreen } from './HomeDashboard.tsx';
 import { DemoTradeModal } from './DemoTradeModal.tsx';
 import { ClosePositionModal } from './ClosePositionModal.tsx';
 import { EditSlTpModal } from './EditSlTpModal.tsx';
+import { LiveTickFlash } from './LiveTickValue.tsx';
 
 interface PortfolioScreenProps {
   onNavigate: (screen: AppScreen) => void;
@@ -91,10 +92,27 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
     getReservedSellQuantity,
     getAvailableSellQuantity,
     cancelPendingOrder,
+    refreshHeldPositionQuotes,
   } = useTrading();
   const { t, language } = useLanguage();
   const [authBusy, setAuthBusy] = useState(false);
+  const [refreshingQuotes, setRefreshingQuotes] = useState(false);
   const [verifyNotice, setVerifyNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    if (positions.length > 0) {
+      void refreshHeldPositionQuotes();
+    }
+  }, [positions.length, refreshHeldPositionQuotes]);
+
+  const handleManualRefreshQuotes = async () => {
+    setRefreshingQuotes(true);
+    try {
+      await refreshHeldPositionQuotes();
+    } finally {
+      setRefreshingQuotes(false);
+    }
+  };
 
   const [activeTab, setActiveTab] = useState<PortfolioTab>('positions');
   const [marketFilter, setMarketFilter] = useState<'all' | MarketId>('all');
@@ -613,6 +631,17 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900">{t('virtualPortfolio')}</h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">{t('virtualPortfolioSub')}</p>
         </div>
+        {positions.length > 0 && (
+          <button
+            type="button"
+            disabled={refreshingQuotes}
+            onClick={() => void handleManualRefreshQuotes()}
+            className="min-h-[40px] px-3.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5 transition-colors disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${refreshingQuotes ? 'animate-spin' : ''}`} />
+            {t('refreshQuotes')}
+          </button>
+        )}
       </div>
 
       {actionToast && (
@@ -681,7 +710,9 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
               }`}
               dir="ltr"
             >
-              {formatSignedInr(portfolioMetrics.unrealizedPnlInr)}
+              <LiveTickFlash value={portfolioMetrics.unrealizedPnlInr}>
+                {formatSignedInr(portfolioMetrics.unrealizedPnlInr)}
+              </LiveTickFlash>
             </span>
           </div>
         </div>
@@ -695,7 +726,9 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
             dir="ltr"
           >
             {isTotalUp ? <ArrowUpRight className="w-5 h-5" /> : <ArrowDownRight className="w-5 h-5" />}
-            {formatSignedInr(portfolioMetrics.totalPnlInr)}
+            <LiveTickFlash value={portfolioMetrics.totalPnlInr}>
+              {formatSignedInr(portfolioMetrics.totalPnlInr)}
+            </LiveTickFlash>
           </div>
           <div className="text-xs text-slate-500 font-mono tabular-nums mt-1">
             {t('returnLabel')}: <span dir="ltr">{formatSignedPercent(portfolioMetrics.totalPnlPercent)}</span> ·{' '}
@@ -1021,7 +1054,9 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
                         ) : (
                           <ArrowDownRight className="w-4 h-4" />
                         )}
-                        {formatSignedInr(pnlInr)} ({formatSignedPercent(pnlPct)})
+                        <LiveTickFlash value={pnlInr}>
+                          {formatSignedInr(pnlInr)} ({formatSignedPercent(pnlPct)})
+                        </LiveTickFlash>
                       </div>
                       <div className="text-[11px] text-slate-500 font-sans">
                         {t('unrealizedPnl')}
@@ -1045,7 +1080,9 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
                     </div>
                     <div>
                       <div className="text-[11px] text-slate-500 font-sans">{t('currentPriceLabel')}</div>
-                      <div className="font-bold text-blue-700 mt-0.5" dir="ltr">{formatInr(currPriceInr)}</div>
+                      <div className="font-bold text-blue-700 mt-0.5" dir="ltr">
+                        <LiveTickFlash value={currPriceInr}>{formatInr(currPriceInr)}</LiveTickFlash>
+                      </div>
                     </div>
                     <div>
                       <div className="text-[11px] text-slate-500 font-sans">{t('usedMarginLabel')}</div>
