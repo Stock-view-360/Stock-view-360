@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { useTrading } from '../context/TradingContext.tsx';
 import { useLanguage } from '../context/LanguageContext.tsx';
+import { getProLabels } from '../utils/proLabels.ts';
 import { useProSuite } from '../context/ProSuiteContext.tsx';
 import { MarketProToolbar } from './MarketProToolbar.tsx';
 
@@ -115,7 +116,8 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
     trades,
     registerAssets,
   } = useTrading();
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const proLabels = getProLabels(language);
   const appTheme = MARKET_APP_THEMES[marketId];
   const [sectionTab, setSectionTab] = useState<StandaloneMarketTab>('overview');
   const [appPrefs, setAppPrefs] = useState<MarketAppPrefs>(() => loadMarketPrefs(marketId));
@@ -1148,7 +1150,7 @@ export const MarketScreen: React.FC<MarketScreenProps> = ({
                             : 'bg-blue-50 text-blue-700 hover:bg-blue-100'
                         }`}
                       >
-                        {isActiveChart ? 'On Chart ✓' : 'Open Chart'}
+                        {isActiveChart ? proLabels.onChart : proLabels.openChart}
                       </button>
                       <button
                         type="button"

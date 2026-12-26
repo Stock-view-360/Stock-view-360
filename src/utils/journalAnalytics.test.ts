@@ -73,3 +73,43 @@ test('computeJournalReport calculates win rate, profit factor, R:R, drawdown, an
   assert.equal(r.byMarket[0].market, 'bitcoin');
   assert.equal(r.byMarket[0].netPnlInr, 2500);
 });
+
+test('computeJournalReport tracks AI-assisted trade stats and matches entry window accurately', async () => {
+  const { matchAiTradeForClosedPosition } = await import('./aiTradeTracker.ts');
+  const tOpen = Date.parse('2026-12-24T10:00:00Z');
+  const items: ClosedPosition[] = [
+    makeClosed('a1', 'india', 'RELIANCE', 1500, '2026-12-24T10:00:00Z'),
+    makeClosed('a2', 'india', 'TCS', -500, '2026-12-24T11:00:00Z'),
+    makeClosed('a3', 'bitcoin', 'BTC', 900, '2026-12-24T12:00:00Z'),
+  ];
+  const records = [
+    {
+      id: 'r1',
+      assetId: 'india:RELIANCE',
+      symbol: 'RELIANCE',
+      market: 'india' as const,
+      side: 'BUY' as const,
+      timeframe: '15m',
+      confidence: 78,
+      executedAtMs: tOpen + 20_000,
+    },
+    {
+      id: 'r2',
+      assetId: 'india:TCS',
+      symbol: 'TCS',
+      market: 'india' as const,
+      side: 'SELL' as const, // opposite side should not match LONG trade
+      timeframe: '15m',
+      confidence: 72,
+      executedAtMs: Date.parse('2026-12-24T11:00:00Z'),
+    },
+  ];
+  const report = computeJournalReport(items, (cp) =>
+    Boolean(matchAiTradeForClosedPosition(cp, records))
+  );
+  assert.equal(report.aiStats.trades, 1);
+  assert.equal(report.aiStats.wins, 1);
+  assert.equal(report.aiStats.losses, 0);
+  assert.equal(report.aiStats.winRatePct, 100);
+  assert.equal(report.aiStats.netPnlInr, 1500);
+});

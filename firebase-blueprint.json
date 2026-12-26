@@ -16,6 +16,7 @@
         },
         "email": {
           "type": "string",
+          "format": "email",
           "maxLength": 200
         },
         "virtualBalanceInr": {
@@ -36,7 +37,8 @@
         },
         "photoURL": {
           "type": "string",
-          "maxLength": 500
+          "maxLength": 500,
+          "pattern": "^$|^https://.*"
         },
         "createdAt": {
           "type": "string",
@@ -436,6 +438,91 @@
         "market",
         "addedAt"
       ]
+    },
+    "ProSuiteState": {
+      "title": "ProSuiteState",
+      "description": "Cloud-synced Pro Suite switches, smart price alerts, and trade journal notes for an authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "replayEnabled": {
+          "type": "boolean"
+        },
+        "splitChartEnabled": {
+          "type": "boolean"
+        },
+        "alertsEnabled": {
+          "type": "boolean"
+        },
+        "journalEnabled": {
+          "type": "boolean"
+        },
+        "chargesEnabled": {
+          "type": "boolean"
+        },
+        "alertsJson": {
+          "type": "string",
+          "maxLength": 24000
+        },
+        "journalNotesJson": {
+          "type": "string",
+          "maxLength": 32000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "enabled",
+        "replayEnabled",
+        "splitChartEnabled",
+        "alertsEnabled",
+        "journalEnabled",
+        "chargesEnabled",
+        "alertsJson",
+        "journalNotesJson",
+        "updatedAt"
+      ]
+    },
+    "ChartDrawingsDoc": {
+      "title": "ChartDrawingsDoc",
+      "description": "Cloud-synced trendlines, channels, Fib/Gann/pattern drawings for a specific market symbol owned by an authenticated user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chartKey": {
+          "type": "string",
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "drawingsJson": {
+          "type": "string",
+          "maxLength": 48000
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "chartKey",
+        "drawingsJson",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -468,6 +555,18 @@
         "$ref": "#/entities/WatchlistItem"
       },
       "description": "User favourite stocks, currency pairs, and cryptocurrencies."
+    },
+    "/users/{userId}/proSuite/{docId}": {
+      "schema": {
+        "$ref": "#/entities/ProSuiteState"
+      },
+      "description": "Cloud-synced Pro Suite toggles, smart price alerts, and trade journal notes owned by the user."
+    },
+    "/users/{userId}/chartDrawings/{chartKey}": {
+      "schema": {
+        "$ref": "#/entities/ChartDrawingsDoc"
+      },
+      "description": "Cloud-synced chart drawings and trendlines per market symbol owned by the user."
     }
   }
 }

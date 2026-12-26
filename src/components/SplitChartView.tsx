@@ -1,5 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Columns2, X } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext.tsx';
+import { getProLabels } from '../utils/proLabels.ts';
 import { InteractiveChart } from './InteractiveChart.tsx';
 import type { ChartTimeframe, MarketId } from '../types/market.ts';
 
@@ -38,6 +40,8 @@ export const SplitChartView: React.FC<SplitChartViewProps> = ({
   const [rightSym, setRightSym] = useState(defaults.right);
   const [leftTf, setLeftTf] = useState<ChartTimeframe>(defaults.leftTf);
   const [rightTf, setRightTf] = useState<ChartTimeframe>(defaults.rightTf);
+  const { language } = useLanguage();
+  const L = getProLabels(language);
 
   return (
     <section className="rounded-2xl border border-indigo-200 bg-white p-3.5 sm:p-4 space-y-3 shadow-sm">
@@ -48,10 +52,10 @@ export const SplitChartView: React.FC<SplitChartViewProps> = ({
           </div>
           <div>
             <h3 className="text-xs sm:text-sm font-extrabold text-slate-900">
-              Split 2x Multi-Chart Terminal
+              {L.splitTitle}
             </h3>
             <p className="text-[10.5px] text-slate-500">
-              Side-by-side live comparison with independent symbols &amp; timeframes
+              {L.splitSub}
             </p>
           </div>
         </div>
@@ -61,7 +65,7 @@ export const SplitChartView: React.FC<SplitChartViewProps> = ({
           className="min-h-[32px] px-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-bold text-slate-700 inline-flex items-center gap-1"
         >
           <X className="w-3.5 h-3.5" />
-          Close Split
+          {L.closeSplit}
         </button>
       </div>
 

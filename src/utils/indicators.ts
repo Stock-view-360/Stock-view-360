@@ -444,3 +444,80 @@ export function computeStochastic(
 
   return { k, d };
 }
+
+export interface AdxSeries {
+  adx: (number | null)[];
+  plusDI: (number | null)[];
+  minusDI: (number | null)[];
+}
+
+export function computeADX(bars: OhlcBarInput[], period = 14): AdxSeries {
+  const len = bars.length;
+  const adx: (number | null)[] = new Array(len).fill(null);
+  const plusDI: (number | null)[] = new Array(len).fill(null);
+  const minusDI: (number | null)[] = new Array(len).fill(null);
+
+  if (period <= 1 || len < period * 2) {
+    return { adx, plusDI, minusDI };
+  }
+
+  const tr: number[] = new Array(len).fill(0);
+  const plusDM: number[] = new Array(len).fill(0);
+  const minusDM: number[] = new Array(len).fill(0);
+
+  for (let i = 1; i < len; i++) {
+    const cur = bars[i];
+    const prev = bars[i - 1];
+    const upMove = cur.high - prev.high;
+    const downMove = prev.low - cur.low;
+    plusDM[i] = upMove > downMove && upMove > 0 ? upMove : 0;
+    minusDM[i] = downMove > upMove && downMove > 0 ? downMove : 0;
+    tr[i] = Math.max(
+      cur.high - cur.low,
+      Math.abs(cur.high - prev.close),
+      Math.abs(cur.low - prev.close)
+    );
+  }
+
+  let smoothTR = 0;
+  let smoothPlusDM = 0;
+  let smoothMinusDM = 0;
+  for (let i = 1; i <= period; i++) {
+    smoothTR += tr[i];
+    smoothPlusDM += plusDM[i];
+    smoothMinusDM += minusDM[i];
+  }
+
+  const dxValues: number[] = [];
+  const dxIndices: number[] = [];
+
+  for (let i = period; i < len; i++) {
+    if (i > period) {
+      smoothTR = smoothTR - smoothTR / period + tr[i];
+      smoothPlusDM = smoothPlusDM - smoothPlusDM / period + plusDM[i];
+      smoothMinusDM = smoothMinusDM - smoothMinusDM / period + minusDM[i];
+    }
+    const pDI = smoothTR > 0 ? (smoothPlusDM / smoothTR) * 100 : 0;
+    const mDI = smoothTR > 0 ? (smoothMinusDM / smoothTR) * 100 : 0;
+    plusDI[i] = pDI;
+    minusDI[i] = mDI;
+    const diSum = pDI + mDI;
+    const dx = diSum > 0 ? (Math.abs(pDI - mDI) / diSum) * 100 : 0;
+    dxValues.push(dx);
+    dxIndices.push(i);
+  }
+
+  if (dxValues.length >= period) {
+    let adxSum = 0;
+    for (let j = 0; j < period; j++) adxSum += dxValues[j];
+    let currAdx = adxSum / period;
+    adx[dxIndices[period - 1]] = currAdx;
+    for (let j = period; j < dxValues.length; j++) {
+      currAdx = (currAdx * (period - 1) + dxValues[j]) / period;
+      adx[dxIndices[j]] = currAdx;
+    }
+  }
+
+  return { adx, plusDI, minusDI };
+}
+

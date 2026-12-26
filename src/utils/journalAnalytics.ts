@@ -17,6 +17,14 @@ export interface MarketBreakdownRow {
   netPnlInr: number;
 }
 
+export interface AiPerformanceStats {
+  trades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  netPnlInr: number;
+}
+
 export interface JournalReport {
   totalTrades: number;
   wins: number;
@@ -36,9 +44,13 @@ export interface JournalReport {
   worstTrade: ClosedPosition | null;
   equityCurve: EquityPoint[];
   byMarket: MarketBreakdownRow[];
+  aiStats: AiPerformanceStats;
 }
 
-export function computeJournalReport(closedPositions: ClosedPosition[]): JournalReport {
+export function computeJournalReport(
+  closedPositions: ClosedPosition[],
+  isAiAssisted?: (cp: ClosedPosition) => boolean
+): JournalReport {
   if (!Array.isArray(closedPositions) || closedPositions.length === 0) {
     return {
       totalTrades: 0,
@@ -59,6 +71,13 @@ export function computeJournalReport(closedPositions: ClosedPosition[]): Journal
       worstTrade: null,
       equityCurve: [],
       byMarket: [],
+      aiStats: {
+        trades: 0,
+        wins: 0,
+        losses: 0,
+        winRatePct: 0,
+        netPnlInr: 0,
+      },
     };
   }
 
@@ -83,9 +102,20 @@ export function computeJournalReport(closedPositions: ClosedPosition[]): Journal
   const equityCurve: EquityPoint[] = [];
 
   const marketMap = new Map<MarketId, { trades: number; wins: number; losses: number; netPnlInr: number }>();
+  let aiTrades = 0;
+  let aiWins = 0;
+  let aiLosses = 0;
+  let aiNetPnlInr = 0;
 
   sorted.forEach((cp, idx) => {
     const pnl = Number.isFinite(cp.realizedPnlInr) ? cp.realizedPnlInr : 0;
+
+    if (isAiAssisted && isAiAssisted(cp)) {
+      aiTrades += 1;
+      if (pnl > 0.005) aiWins += 1;
+      else if (pnl < -0.005) aiLosses += 1;
+      aiNetPnlInr += pnl;
+    }
 
     if (pnl > 0.005) {
       wins += 1;
@@ -164,5 +194,12 @@ export function computeJournalReport(closedPositions: ClosedPosition[]): Journal
     worstTrade,
     equityCurve,
     byMarket,
+    aiStats: {
+      trades: aiTrades,
+      wins: aiWins,
+      losses: aiLosses,
+      winRatePct: aiTrades > 0 ? (aiWins / aiTrades) * 100 : 0,
+      netPnlInr: aiNetPnlInr,
+    },
   };
 }

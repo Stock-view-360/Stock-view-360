@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  Bell,
+  BookOpen,
   Check,
   CheckCircle2,
   Cloud,
@@ -27,12 +29,19 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext.tsx';
 import { useTrading } from '../context/TradingContext.tsx';
+import { useProSuite } from '../context/ProSuiteContext.tsx';
 import { useAdMobOptional } from '../context/AdMobContext.tsx';
 import { usePWAInstall } from '../hooks/usePWAInstall.ts';
 import { apiUrl, hasConfiguredBackend } from '../lib/apiBase.ts';
 import { formatInr } from '../utils/formatters.ts';
+import {
+  getPushReadiness,
+  showBackgroundSafeNotification,
+  type PushReadinessInfo,
+} from '../utils/pushNotifications.ts';
 import type { AuthViewMode } from './AuthModal.tsx';
 import { AiSignalsSettingsCard } from './AiSignalsPanel.tsx';
+import { AppLockSettingsCard } from './AppLockSettingsCard.tsx';
 
 interface HealthStatus {
   status?: string;
@@ -133,8 +142,15 @@ export const ProfileSettingsScreen: React.FC<ProfileSettingsScreenProps> = ({ on
 
   // Google AdMob readiness & rewarded ad state
   const adMob = useAdMobOptional();
+  const { notificationPermission, requestNotificationPermission } = useProSuite();
+  const [pushInfo, setPushInfo] = useState<PushReadinessInfo | null>(null);
+  const [testAlertMsg, setTestAlertMsg] = useState<string | null>(null);
   const [rewardBusy, setRewardBusy] = useState(false);
   const [rewardFeedback, setRewardFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    void getPushReadiness().then(setPushInfo);
+  }, [notificationPermission]);
 
   useEffect(() => {
     setProfileName(firebaseUser?.displayName || account.displayName);
@@ -945,6 +961,133 @@ export const ProfileSettingsScreen: React.FC<ProfileSettingsScreenProps> = ({ on
               {t('installOnIos')}
             </button>
           )}
+        </div>
+
+        {/* App Lock (4-Digit PIN), Daily Loss Limit & Pre-Trade Checklist */}
+        <AppLockSettingsCard />
+
+        {/* Background Alerts, Push Readiness & Quick App Guide */}
+        <div className="p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5">
+              <Bell className="w-5 h-5 text-blue-600 shrink-0" />
+              <div>
+                <div className="text-sm font-semibold text-slate-900">
+                  {language === 'hi' ? 'अलर्ट नोटिफिकेशन व लॉन्च स्थिति' : 'Alerts & Launch Readiness'}
+                </div>
+                <p className="text-xs text-slate-500">
+                  {language === 'hi'
+                    ? 'बैकग्राउंड प्राइस अलर्ट, ऐप गाइड और प्रोडक्शन सुरक्षा की वास्तविक स्थिति'
+                    : 'Background price alerts, quick guide, and honest production security status'}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent('sv360:open-onboarding'))}
+              className="min-h-[36px] px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-bold text-slate-700 inline-flex items-center gap-1.5"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-blue-600" />
+              <span>{language === 'hi' ? 'ऐप गाइड खोलें' : 'Show App Guide'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+              <span className="text-slate-600">
+                {language === 'hi' ? 'ब्राउज़र/टैब नोटिफिकेशन' : 'Browser/Tab Alerts'}
+              </span>
+              <span
+                className={`font-bold ${
+                  notificationPermission === 'granted' ? 'text-emerald-700' : 'text-amber-700'
+                }`}
+              >
+                {notificationPermission === 'granted'
+                  ? language === 'hi'
+                    ? 'चालू'
+                    : 'ON'
+                  : notificationPermission === 'denied'
+                    ? language === 'hi'
+                      ? 'ब्लॉक'
+                      : 'Blocked'
+                    : notificationPermission === 'unsupported'
+                      ? language === 'hi'
+                        ? 'सपोर्ट नहीं'
+                        : 'Unavailable'
+                      : language === 'hi'
+                        ? 'बंद'
+                        : 'Not Enabled'}
+              </span>
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2">
+              <span className="text-slate-600">Firebase App Check</span>
+              <span
+                className={`font-bold ${
+                  pushInfo?.appCheckConfigured ? 'text-emerald-700' : 'text-slate-600'
+                }`}
+              >
+                {pushInfo?.appCheckConfigured
+                  ? language === 'hi'
+                    ? 'सेट है'
+                    : 'Configured'
+                  : language === 'hi'
+                    ? 'वैकल्पिक (अभी सेट नहीं)'
+                    : 'Optional (Not Set)'}
+              </span>
+            </div>
+
+            <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 sm:col-span-2">
+              <span className="text-slate-600">
+                {language === 'hi'
+                  ? 'Android बंद-ऐप पुश (FCM)'
+                  : 'Android Closed-App Push (FCM)'}
+              </span>
+              <span className="font-semibold text-amber-700">
+                {language === 'hi'
+                  ? 'google-services.json आवश्यक'
+                  : 'Requires google-services.json'}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {notificationPermission !== 'granted' && notificationPermission !== 'unsupported' && (
+              <button
+                type="button"
+                onClick={() => void requestNotificationPermission()}
+                className="min-h-[38px] px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <Bell className="w-3.5 h-3.5" />
+                <span>
+                  {language === 'hi' ? 'नोटिफिकेशन चालू करें' : 'Enable Notifications'}
+                </span>
+              </button>
+            )}
+            {notificationPermission === 'granted' && (
+              <button
+                type="button"
+                onClick={() => {
+                  showBackgroundSafeNotification(
+                    'Stock View 360',
+                    language === 'hi'
+                      ? 'टेस्ट अलर्ट काम कर रहा है! प्राइस व Target 1 अलर्ट इसी तरह आएँगे।'
+                      : 'Test alert is working! Price & Target 1 alerts will appear like this.',
+                    'sv360-test-alert'
+                  );
+                  setTestAlertMsg(
+                    language === 'hi' ? 'टेस्ट नोटिफिकेशन भेज दिया गया।' : 'Test notification sent.'
+                  );
+                  window.setTimeout(() => setTestAlertMsg(null), 3000);
+                }}
+                className="min-h-[38px] px-3.5 rounded-xl border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-xs font-bold inline-flex items-center gap-1.5"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>{language === 'hi' ? 'टेस्ट अलर्ट भेजें' : 'Send Test Alert'}</span>
+              </button>
+            )}
+            {testAlertMsg && <span className="text-xs font-semibold text-emerald-700">{testAlertMsg}</span>}
+          </div>
         </div>
 
         {/* Google AdMob Readiness (Banner, Interstitial & Rewarded — Zero Fake IDs) */}

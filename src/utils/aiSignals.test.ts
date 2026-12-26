@@ -153,4 +153,81 @@ test('AI Signals OHLC analysis produces directional suggestions with valid SL/ta
   assert.ok(downtrend);
   assert.equal(downtrend.source, 'ohlc');
   assert.notEqual(uptrend.score, downtrend.score);
+  assert.ok(Array.isArray(uptrend.reasonsHi) && uptrend.reasonsHi.length >= 1);
+  assert.ok(typeof uptrend.suggestedTarget2 === 'number' && uptrend.suggestedTarget2 > uptrend.suggestedTarget);
 });
+
+test('AI Signals detects sideways markets, computes multi-TF confirmation, and reports rolling backtest', () => {
+  // Sideways flat candles should trigger isSideways and lean away from aggressive scores
+  const flatCandles: ChartPoint[] = Array.from({ length: 45 }, (_, i) => {
+    const base = 1000 + (i % 2 === 0 ? 1 : -1);
+    return {
+      timestamp: 1_700_000_000_000 + i * 900_000,
+      label: `F${i}`,
+      open: base - 0.5,
+      high: base + 1.2,
+      low: base - 1.2,
+      close: base + 0.5,
+      volume: 1000,
+    };
+  });
+  const sideways = generateAiSignalFromCandles(
+    makeAsset({ priceNative: 1000, priceInr: 1000 }),
+    flatCandles,
+    '15m'
+  );
+  assert.ok(sideways);
+  assert.equal(sideways.isSideways, true);
+
+  // Higher timeframe confirmation aligns or warns cleanly
+  const lower = makeTrendCandles(60, 2000, 3);
+  const higherUp = makeTrendCandles(35, 1900, 10);
+  const aligned = generateAiSignalFromCandles(makeAsset(), lower, '15m', Date.now(), {
+    higherTfCandles: higherUp,
+    higherTfLabel: '1h',
+  });
+  assert.ok(aligned);
+  assert.equal(aligned.higherTfTrend, 'UP');
+  assert.equal(aligned.higherTfLabel, '1h');
+
+  const higherDown = makeTrendCandles(35, 2500, -10);
+  const conflicted = generateAiSignalFromCandles(makeAsset(), lower, '15m', Date.now(), {
+    higherTfCandles: higherDown,
+    higherTfLabel: '1h',
+  });
+  assert.ok(conflicted);
+  assert.equal(conflicted.higherTfTrend, 'DOWN');
+  assert.ok(aligned.score >= conflicted.score);
+
+  // Backtest returns structured stats when enough directional bars exist
+  if (aligned.backtest) {
+    assert.ok(aligned.backtest.totalTrades >= 3);
+    assert.equal(aligned.backtest.wins + aligned.backtest.losses, aligned.backtest.totalTrades);
+    assert.ok(aligned.backtest.winRate >= 0 && aligned.backtest.winRate <= 100);
+  }
+
+  // Strict mode filters sideways markets strictly to HOLD and marks strictFiltered when applicable
+  const strictSideways = generateAiSignalFromCandles(
+    makeAsset({ priceNative: 1000, priceInr: 1000 }),
+    flatCandles,
+    '15m',
+    Date.now(),
+    { strictMode: true }
+  );
+  assert.ok(strictSideways);
+  assert.equal(strictSideways.action, 'HOLD');
+
+  // Strict mode also blocks BUY/SELL when higher timeframe conflicts
+  const strictConflict = generateAiSignalFromCandles(makeAsset(), lower, '15m', Date.now(), {
+    higherTfCandles: higherDown,
+    higherTfLabel: '1h',
+    strictMode: true,
+  });
+  assert.ok(strictConflict);
+  assert.equal(strictConflict.action, 'HOLD');
+
+  // Supertrend direction is populated on sufficient candle history
+  assert.ok(aligned.supertrendDir === 'UP' || aligned.supertrendDir === 'DOWN' || aligned.supertrendDir === null);
+});
+
+

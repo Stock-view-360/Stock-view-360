@@ -22,9 +22,16 @@
 
 -keep class com.stockview360.demo.** { *; }
 -keep class com.getcapacitor.** { *; }
+-keep class com.getcapacitor.community.admob.** { *; }
+-keep class com.google.android.gms.ads.** { *; }
+-keep class com.google.android.gms.auth.** { *; }
+-keep class com.google.android.gms.common.** { *; }
 -keepclassmembers class * {
     @com.getcapacitor.PluginMethod <methods>;
 }
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
+-dontwarn com.google.android.gms.**
+-dontwarn org.apache.cordova.**
+

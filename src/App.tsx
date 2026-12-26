@@ -16,6 +16,7 @@ import {
   Moon,
   Repeat,
   Settings,
+  SlidersHorizontal,
   Star,
   Sun,
   User,
@@ -47,6 +48,22 @@ import {
 } from './markets/index.ts';
 import type { AuthViewMode } from './components/AuthModal.tsx';
 import { LiveTickerStrip } from './components/LiveTickerStrip.tsx';
+import { MarketAppSplash } from './components/MarketAppSplash.tsx';
+import { MARKET_APP_THEMES } from './markets/themes.ts';
+import {
+  DEFAULT_DOCUMENT_TITLE,
+  DEFAULT_THEME_COLOR,
+  getSavedDefaultApp,
+  getSavedLastMarket,
+  MARKET_STATUS_BAR_COLOR,
+  setSavedLastMarket,
+} from './utils/appLauncherPrefs.ts';
+import { AppLockScreen } from './components/AppLockScreen.tsx';
+import { loadAppLockConfig, type AppLockConfig } from './utils/appLock.ts';
+import {
+  hasCompletedOnboarding,
+  OnboardingGuideModal,
+} from './components/OnboardingGuideModal.tsx';
 
 const PortfolioScreen = lazy(() =>
   import('./components/PortfolioScreen.tsx').then((m) => ({ default: m.PortfolioScreen }))
@@ -66,6 +83,10 @@ const AuthModal = lazy(() =>
 const AuthPage = lazy(() =>
   import('./components/AuthPage.tsx').then((m) => ({ default: m.AuthPage }))
 );
+const ProToolsHubModal = lazy(() =>
+  import('./components/ProToolsHubModal.tsx').then((m) => ({ default: m.ProToolsHubModal }))
+);
+import type { ProToolsTab } from './components/ProToolsHubModal.tsx';
 import { useOnlineStatus, usePWAInstall } from './hooks/usePWAInstall.ts';
 import type { MarketAsset, MarketId } from './types/market.ts';
 import { formatInr } from './utils/formatters.ts';
@@ -74,10 +95,59 @@ const AppShell: React.FC = () => {
   const { account, firebaseUser, isTradingUnlocked, signOutUser, lastTriggerNotice, dismissTriggerNotice } = useTrading();
   const { setSuppression, maybeShowInterstitial } = useAdMob();
   const { t, dir, languageMeta } = useLanguage();
-  const [screen, setScreen] = useState<AppScreen>('home');
-  const [lastMarket, setLastMarket] = useState<MarketId>('india');
+  const [screen, setScreen] = useState<AppScreen>(() => {
+    const pinned = getSavedDefaultApp();
+    return pinned === 'home' ? 'home' : pinned;
+  });
+  const [lastMarket, setLastMarket] = useState<MarketId>(() => getSavedLastMarket());
+  const [splashMarket, setSplashMarket] = useState<MarketId | null>(null);
   const [selectedAsset, setSelectedAsset] = useState<MarketAsset | null>(null);
   const [authModalMode, setAuthModalMode] = useState<AuthViewMode | null>(null);
+  const dismissSplash = React.useCallback(() => setSplashMarket(null), []);
+  const [lockConfig, setLockConfig] = useState<AppLockConfig | null>(() => loadAppLockConfig());
+  const [isAppLocked, setIsAppLocked] = useState<boolean>(() => {
+    const cfg = loadAppLockConfig();
+    return Boolean(cfg?.enabled);
+  });
+  const [showOnboarding, setShowOnboarding] = useState<boolean>(() => !hasCompletedOnboarding());
+  const [proToolsTab, setProToolsTab] = useState<ProToolsTab | null>(null);
+
+  React.useEffect(() => {
+    const onOpenGuide = () => setShowOnboarding(true);
+    const onOpenTools = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ tab?: ProToolsTab }>).detail;
+      setProToolsTab(detail?.tab || 'screener');
+    };
+    window.addEventListener('sv360:open-onboarding', onOpenGuide);
+    window.addEventListener('sv360:open-pro-tools', onOpenTools);
+    return () => {
+      window.removeEventListener('sv360:open-onboarding', onOpenGuide);
+      window.removeEventListener('sv360:open-pro-tools', onOpenTools);
+    };
+  }, []);
+
+  React.useEffect(() => {
+    const onCfgChanged = (ev: Event) => {
+      const next = (ev as CustomEvent<AppLockConfig | null>).detail ?? loadAppLockConfig();
+      setLockConfig(next);
+      if (!next?.enabled) setIsAppLocked(false);
+    };
+    window.addEventListener('sv360:app-lock-changed', onCfgChanged);
+    return () => window.removeEventListener('sv360:app-lock-changed', onCfgChanged);
+  }, []);
+
+  React.useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') return;
+      const latest = loadAppLockConfig();
+      if (latest?.enabled && latest.lockOnReturn) {
+        setLockConfig(latest);
+        setIsAppLocked(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, []);
   const isOnline = useOnlineStatus();
   const { isInstallable, isInstalled, install } = usePWAInstall();
   const [proDark, setProDark] = useState<boolean>(() => {
@@ -120,8 +190,14 @@ const AppShell: React.FC = () => {
 
   const navigateTo = (next: AppScreen) => {
     setSelectedAsset(null);
-    if (next === 'india' || next === 'us' || next === 'forex' || next === 'bitcoin' || next === 'crypto') {
+    const isNextMarket =
+      next === 'india' || next === 'us' || next === 'forex' || next === 'bitcoin' || next === 'crypto';
+    if (isNextMarket) {
       setLastMarket(next);
+      setSavedLastMarket(next);
+      if (next !== screen) {
+        setSplashMarket(next);
+      }
     }
     if (next !== screen && next !== 'login' && next !== 'register') {
       void maybeShowInterstitial('market_switch');
@@ -154,13 +230,20 @@ const AppShell: React.FC = () => {
       : null;
 
   React.useEffect(() => {
+    const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
     if (activeStandaloneMarket) {
       document.documentElement.dataset.marketApp = activeStandaloneMarket;
+      document.title = `${MARKET_APP_THEMES[activeStandaloneMarket].shortBrand} · Stock View 360`;
+      if (themeMeta) themeMeta.content = MARKET_STATUS_BAR_COLOR[activeStandaloneMarket];
     } else {
       delete document.documentElement.dataset.marketApp;
+      document.title = DEFAULT_DOCUMENT_TITLE;
+      if (themeMeta) themeMeta.content = DEFAULT_THEME_COLOR;
     }
     return () => {
       delete document.documentElement.dataset.marketApp;
+      document.title = DEFAULT_DOCUMENT_TITLE;
+      if (themeMeta) themeMeta.content = DEFAULT_THEME_COLOR;
     };
   }, [activeStandaloneMarket]);
 
@@ -277,6 +360,16 @@ const AppShell: React.FC = () => {
               )}
             </button>
             <ProSuiteToggleButton surface="light" compact />
+            <button
+              type="button"
+              onClick={() => setProToolsTab('screener')}
+              title="Pro Tools: Screener, GTT/OCO/Basket & Option Greeks"
+              aria-label="Open Pro Tools Hub"
+              className="min-h-[36px] px-2.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5 text-indigo-600" />
+              <span className="hidden lg:inline">Tools</span>
+            </button>
             <AiSignalsToggleButton surface="light" compact />
             <button
               type="button"
@@ -614,6 +707,28 @@ const AppShell: React.FC = () => {
           <AuthModal
             initialMode={authModalMode}
             onClose={() => setAuthModalMode(null)}
+          />
+        </Suspense>
+      )}
+      {/* Native-style brief launch splash when entering or switching between the 5 standalone apps */}
+      {splashMarket && (
+        <MarketAppSplash marketId={splashMarket} onDone={dismissSplash} />
+      )}
+      {/* Optional local 4-digit PIN app lock screen */}
+      {isAppLocked && lockConfig?.enabled && (
+        <AppLockScreen config={lockConfig} onUnlock={() => setIsAppLocked(false)} />
+      )}
+      {/* First-time user onboarding guide (also reopenable from Settings) */}
+      {showOnboarding && !isAppLocked && (
+        <OnboardingGuideModal onClose={() => setShowOnboarding(false)} />
+      )}
+      {/* Pro Trading Tools Hub (Screener, GTT/OCO/Basket, Option Greeks & Payoff) */}
+      {proToolsTab && (
+        <Suspense fallback={null}>
+          <ProToolsHubModal
+            initialTab={proToolsTab}
+            onSelectAsset={openAssetDetails}
+            onClose={() => setProToolsTab(null)}
           />
         </Suspense>
       )}

@@ -19,29 +19,16 @@ import type {
   ChartFeedResponse,
   ChartPoint,
   ChartTimeframe,
-  ClosePositionReason,
-  DemoPosition,
-  DemoTrade,
   MarketAsset,
   MarketFeedResponse,
   MarketId,
   MarketIndex,
   MarketOverviewSummary,
   MarketStatusInfo,
-  OrderType,
   QuoteStatus,
   SortOption,
   WsQuoteUpdate,
 } from './src/types/market.ts';
-import {
-  calculateCancelPendingOrder,
-  calculateClosePosition,
-  calculateExecuteDemoOrder,
-  calculateUpdatePositionSlTp,
-  evaluatePortfolioAndPositions,
-  sanitizeId,
-  type QuoteInput,
-} from './server/positionEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -3353,30 +3340,119 @@ function startBackgroundPoller() {
 
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  const SAFE_SYMBOL_RE = /^[A-Za-z0-9._=\-^/]{1,24}$/;
+  const SAFE_ASSET_ID_RE = /^[A-Za-z0-9_.\-^=/]{1,80}$/;
+  const ALLOWED_MARKETS = new Set<MarketId>(['india', 'us', 'forex', 'bitcoin', 'crypto']);
+  const ALLOWED_RUN_APP_RE = /^https:\/\/ais-(?:dev|pre)-[a-z0-9-]+\.[a-z0-9-]+\.run\.app$/i;
+  const configuredAppOrigin = (process.env.APP_URL || '').trim().replace(/\/+$/, '');
+
+  const isAllowedOrigin = (origin: string): boolean => {
+    if (
+      origin === 'https://localhost' ||
+      origin === 'http://localhost' ||
+      origin === 'capacitor://localhost' ||
+      origin === 'ionic://localhost' ||
+      /^https?:\/\/localhost:\d{1,5}$/.test(origin)
+    ) {
+      return true;
+    }
+    if (configuredAppOrigin && origin === configuredAppOrigin) {
+      return true;
+    }
+    return ALLOWED_RUN_APP_RE.test(origin);
+  };
+
+  // Safe browser security headers (intentionally omits X-Frame-Options/frame-ancestors to keep embedded preview working)
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=()');
+    next();
+  });
+
   app.use((req, res, next) => {
     const origin = req.headers.origin;
-    if (
-      origin &&
-      (origin === 'https://localhost' ||
-        origin === 'http://localhost' ||
-        origin.startsWith('http://localhost:') ||
-        origin.startsWith('https://localhost:') ||
-        origin === 'capacitor://localhost' ||
-        origin === 'ionic://localhost' ||
-        origin.endsWith('.run.app'))
-    ) {
+    if (origin && isAllowedOrigin(origin)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
       res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
     }
     if (req.method === 'OPTIONS') {
-      res.status(204).end();
+      res.status(origin && !isAllowedOrigin(origin) ? 403 : 204).end();
       return;
     }
     next();
   });
-  app.use(express.json());
+
+  app.use(express.json({ limit: '64kb' }));
+  app.use((err: unknown, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err && typeof err === 'object' && 'type' in err) {
+      const errType = (err as { type?: string }).type;
+      if (errType === 'entity.parse.failed') {
+        res.status(400).json({ error: 'Invalid JSON request body.' });
+        return;
+      }
+      if (errType === 'entity.too.large') {
+        res.status(413).json({ error: 'Request payload is too large.' });
+        return;
+      }
+    }
+    next(err);
+  });
+
+  // Lightweight bounded in-memory per-IP rate limiter (generous for 3s live chart polling)
+  const RATE_WINDOW_MS = 60_000;
+  const API_MAX_PER_WINDOW = 240;
+  const MAX_RATE_BUCKETS = 5_000;
+  const rateBuckets = new Map<string, { count: number; resetAt: number }>();
+
+  const pruneRateBuckets = (now: number) => {
+    if (rateBuckets.size <= MAX_RATE_BUCKETS) return;
+    for (const [k, v] of rateBuckets) {
+      if (v.resetAt <= now) rateBuckets.delete(k);
+    }
+    if (rateBuckets.size > MAX_RATE_BUCKETS) {
+      const oldestKey = rateBuckets.keys().next().value;
+      if (oldestKey) rateBuckets.delete(oldestKey);
+    }
+  };
+
+  setInterval(() => {
+    const now = Date.now();
+    for (const [k, v] of rateBuckets) {
+      if (v.resetAt <= now) rateBuckets.delete(k);
+    }
+  }, RATE_WINDOW_MS).unref?.();
+
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/health') {
+      next();
+      return;
+    }
+    const now = Date.now();
+    const ip = (req.ip || req.socket.remoteAddress || 'unknown').slice(0, 64);
+    const bucketKey = `api:${ip}`;
+    const limit = API_MAX_PER_WINDOW;
+    const existing = rateBuckets.get(bucketKey);
+
+    if (!existing || existing.resetAt <= now) {
+      pruneRateBuckets(now);
+      rateBuckets.set(bucketKey, { count: 1, resetAt: now + RATE_WINDOW_MS });
+      next();
+      return;
+    }
+    if (existing.count >= limit) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil((existing.resetAt - now) / 1000))));
+      res.status(429).json({ error: 'Too many requests. Please slow down and try again shortly.' });
+      return;
+    }
+    existing.count += 1;
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     const finnhub = isProviderKeyUsable('finnhub', getFinnhubApiKey());
@@ -3503,27 +3579,29 @@ async function startServer() {
       };
       res.json(overview);
     } catch (error) {
+      console.error('Overview API error:', sanitizeErrorMessage(error, 'Overview failure'));
       res.status(500).json({
         error: 'Unable to load market overview',
-        details: error instanceof Error ? error.message : 'Unknown error',
       });
     }
   });
 
   app.get('/api/markets/:marketId', async (req, res) => {
     const marketId = req.params.marketId as MarketId;
-    if (!['india', 'us', 'forex', 'bitcoin', 'crypto'].includes(marketId)) {
+    if (!ALLOWED_MARKETS.has(marketId)) {
       res.status(400).json({ error: 'Invalid market category requested.' });
       return;
     }
 
-    const search = typeof req.query.search === 'string' ? req.query.search : '';
-    const exchange = typeof req.query.exchange === 'string' ? req.query.exchange : 'ALL';
-    const category = typeof req.query.category === 'string' ? req.query.category : 'ALL';
-    const sort = (typeof req.query.sort === 'string' ? req.query.sort : 'default') as SortOption;
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 80) : '';
+    const exchange = typeof req.query.exchange === 'string' ? req.query.exchange.trim().slice(0, 30) : 'ALL';
+    const category = typeof req.query.category === 'string' ? req.query.category.trim().slice(0, 60) : 'ALL';
+    const sort = (typeof req.query.sort === 'string' ? req.query.sort.slice(0, 30) : 'default') as SortOption;
     const hasPagination = req.query.page !== undefined || req.query.pageSize !== undefined;
-    const page = Number(req.query.page) || 1;
-    const pageSize = Number(req.query.pageSize) || 12;
+    const rawPage = Number(req.query.page);
+    const rawPageSize = Number(req.query.pageSize);
+    const page = Number.isFinite(rawPage) ? Math.min(500, Math.max(1, Math.floor(rawPage))) : 1;
+    const pageSize = Number.isFinite(rawPageSize) ? Math.min(100, Math.max(1, Math.floor(rawPageSize))) : 12;
 
     try {
       const feed = await getMarketFeed(marketId, marketId === 'crypto' ? search : undefined);
@@ -3564,9 +3642,9 @@ async function startServer() {
         categories: paged.categories,
       });
     } catch (error) {
+      console.error('Market feed API error:', sanitizeErrorMessage(error, 'Market feed failure'));
       res.status(500).json({
         error: 'Unable to fetch market quotes',
-        details: error instanceof Error ? error.message : 'Unknown error',
       });
     }
   });
@@ -3578,8 +3656,10 @@ async function startServer() {
         (item: unknown): item is { assetId: string; market: MarketId; symbol: string; exchange?: string } =>
           Boolean(item && typeof item === 'object') &&
           typeof (item as { assetId?: unknown }).assetId === 'string' &&
+          SAFE_ASSET_ID_RE.test((item as { assetId: string }).assetId) &&
           typeof (item as { symbol?: unknown }).symbol === 'string' &&
-          ['india', 'us', 'forex', 'bitcoin', 'crypto'].includes(String((item as { market?: unknown }).market))
+          SAFE_SYMBOL_RE.test((item as { symbol: string }).symbol) &&
+          ALLOWED_MARKETS.has(String((item as { market?: unknown }).market) as MarketId)
       )
       .slice(0, 25);
 
@@ -3657,38 +3737,42 @@ async function startServer() {
 
       res.json({ updates, usdInrRate });
     } catch (error) {
+      console.error('Batch quote API error:', sanitizeErrorMessage(error, 'Batch quote failure'));
       res.status(500).json({
         error: 'Unable to refresh batch quotes',
-        details: error instanceof Error ? error.message : 'Unknown error',
       });
     }
   });
 
   app.get('/api/asset/:marketId/:symbol', async (req, res) => {
     const marketId = req.params.marketId as MarketId;
-    const symbol = req.params.symbol;
-    if (!['india', 'us', 'forex', 'bitcoin', 'crypto'].includes(marketId)) {
+    const symbol = (req.params.symbol || '').trim();
+    if (!ALLOWED_MARKETS.has(marketId)) {
       res.status(400).json({ error: 'Invalid market category.' });
+      return;
+    }
+    if (!SAFE_SYMBOL_RE.test(symbol)) {
+      res.status(400).json({ error: 'Invalid asset symbol format.' });
       return;
     }
     try {
       const result = await resolveSingleAssetQuote(marketId, symbol);
       if (!result.asset) {
-        res.status(404).json({ error: `Asset ${symbol} was not found in ${marketId} market.` });
+        res.status(404).json({ error: 'Requested asset was not found.' });
         return;
       }
       res.json(result);
     } catch (error) {
+      console.error('Asset API error:', sanitizeErrorMessage(error, 'Asset lookup failure'));
       res.status(500).json({
         error: 'Unable to fetch asset details',
-        details: error instanceof Error ? error.message : 'Unknown error',
       });
     }
   });
 
   app.get('/api/chart/:marketId/:symbol', async (req, res) => {
     const marketId = req.params.marketId as MarketId;
-    const symbol = req.params.symbol;
+    const symbol = (req.params.symbol || '').trim();
     const validRanges: ChartTimeframe[] = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y'];
     const timeframe = (validRanges.includes(String(req.query.range) as ChartTimeframe)
       ? req.query.range
@@ -3701,8 +3785,12 @@ async function startServer() {
           ? 'FX'
           : 'USD') as 'INR' | 'USD' | 'FX';
 
-    if (!['india', 'us', 'forex', 'bitcoin', 'crypto'].includes(marketId)) {
+    if (!ALLOWED_MARKETS.has(marketId)) {
       res.status(400).json({ error: 'Invalid market category for chart.' });
+      return;
+    }
+    if (!SAFE_SYMBOL_RE.test(symbol)) {
+      res.status(400).json({ error: 'Invalid symbol format for chart.' });
       return;
     }
 
@@ -3713,397 +3801,9 @@ async function startServer() {
       const chart = await getChartFeed(marketId, symbol, timeframe, currency, beforeTs);
       res.json(chart);
     } catch (error) {
+      console.error('Chart API error:', sanitizeErrorMessage(error, 'Chart load failure'));
       res.status(500).json({
         error: 'Unable to load chart history',
-        details: error instanceof Error ? error.message : 'Unknown error',
-      });
-    }
-  });
-
-  // =========================================================================
-  // BACKEND POSITION MANAGEMENT & DEMO TRADING CALCULATION ENGINE APIs
-  // Strictly virtual educational simulator (no real funds / brokerage orders)
-  // =========================================================================
-
-  function resolveServerQuote(rawQuote: Partial<QuoteInput> | undefined): QuoteInput | null {
-    if (!rawQuote || !rawQuote.assetId || !rawQuote.symbol || !rawQuote.market) {
-      return null;
-    }
-    const safeAssetId = sanitizeId(rawQuote.assetId);
-    const liveTick = liveTickStore.get(safeAssetId);
-    if (liveTick && liveTick.priceInr > 0 && liveTick.priceNative > 0) {
-      return {
-        assetId: safeAssetId,
-        symbol: rawQuote.symbol,
-        name: rawQuote.name || rawQuote.symbol,
-        market: rawQuote.market,
-        exchange: rawQuote.exchange || rawQuote.market.toUpperCase(),
-        nativeCurrency: rawQuote.nativeCurrency || (rawQuote.market === 'india' ? 'INR' : rawQuote.market === 'forex' ? 'FX' : 'USD'),
-        priceNative: liveTick.priceNative,
-        priceInr: liveTick.priceInr,
-        changePercent: liveTick.changePercent,
-        dataSource: liveTick.dataSource,
-      };
-    }
-
-    const singleCached = singleQuoteCache.get(`single_${rawQuote.market}_${rawQuote.symbol.toLowerCase()}`)?.data;
-    if (singleCached && !singleCached.quotePending && singleCached.priceInr > 0) {
-      return {
-        assetId: safeAssetId,
-        symbol: singleCached.symbol,
-        name: singleCached.name,
-        market: singleCached.market,
-        exchange: singleCached.exchange,
-        nativeCurrency: singleCached.nativeCurrency,
-        priceNative: singleCached.priceNative,
-        priceInr: singleCached.priceInr,
-        changePercent: singleCached.changePercent,
-        dataSource: singleCached.dataSource,
-      };
-    }
-
-    if (
-      typeof rawQuote.priceNative === 'number' &&
-      Number.isFinite(rawQuote.priceNative) &&
-      rawQuote.priceNative > 0 &&
-      typeof rawQuote.priceInr === 'number' &&
-      Number.isFinite(rawQuote.priceInr) &&
-      rawQuote.priceInr > 0
-    ) {
-      return {
-        assetId: safeAssetId,
-        symbol: rawQuote.symbol,
-        name: rawQuote.name || rawQuote.symbol,
-        market: rawQuote.market,
-        exchange: rawQuote.exchange || rawQuote.market.toUpperCase(),
-        nativeCurrency: rawQuote.nativeCurrency || (rawQuote.market === 'india' ? 'INR' : rawQuote.market === 'forex' ? 'FX' : 'USD'),
-        priceNative: rawQuote.priceNative,
-        priceInr: rawQuote.priceInr,
-        changePercent: rawQuote.changePercent,
-        dataSource: rawQuote.dataSource === 'live' ? 'live' : 'demo',
-      };
-    }
-    return null;
-  }
-
-  function validateAuthenticatedUid(rawUid: unknown): string | null {
-    if (typeof rawUid !== 'string') return null;
-    const trimmed = rawUid.trim();
-    if (!trimmed || trimmed === 'guest_demo_trader' || trimmed === 'browse') {
-      return null;
-    }
-    if (!/^[a-zA-Z0-9_-]{4,128}$/.test(trimmed)) {
-      return null;
-    }
-    return trimmed;
-  }
-
-  app.post('/api/demo/orders/execute', (req, res) => {
-    try {
-      const body = req.body as {
-        uid?: string;
-        virtualBalanceInr?: number;
-        realizedPnlInr?: number;
-        positions?: DemoPosition[];
-        pendingOrders?: DemoTrade[];
-        quote?: Partial<QuoteInput>;
-        side?: 'BUY' | 'SELL';
-        quantity?: number;
-        orderType?: OrderType;
-        limitPriceNative?: number;
-        stopLossNative?: number | null;
-        takeProfitNative?: number | null;
-      };
-
-      const uid = validateAuthenticatedUid(body?.uid);
-      if (!uid) {
-        res.status(401).json({
-          ok: false,
-          errorCode: 'ERR_AUTH_REQUIRED',
-          message: 'Please log in and verify your email before placing demo trades.',
-        });
-        return;
-      }
-
-      const positions = Array.isArray(body.positions) ? body.positions : [];
-      const pendingOrders = Array.isArray(body.pendingOrders) ? body.pendingOrders : [];
-      if (
-        positions.some((p) => p?.uid && p.uid !== uid) ||
-        pendingOrders.some((o) => o?.uid && o.uid !== uid)
-      ) {
-        res.status(403).json({
-          ok: false,
-          errorCode: 'ERR_UID_MISMATCH',
-          message: 'Cross-user portfolio access is not permitted.',
-        });
-        return;
-      }
-
-      const quote = resolveServerQuote(body?.quote);
-      if (!quote) {
-        res.status(400).json({ ok: false, errorCode: 'ERR_QUOTE_UNAVAILABLE', message: 'Valid asset quote is required.' });
-        return;
-      }
-      if (body.side !== 'BUY' && body.side !== 'SELL') {
-        res.status(400).json({ ok: false, errorCode: 'ERR_INVALID_SIDE', message: 'Order side must be BUY or SELL.' });
-        return;
-      }
-
-      const result = calculateExecuteDemoOrder({
-        uid,
-        virtualBalanceInr: Number(body.virtualBalanceInr ?? 0),
-        realizedPnlInr: Number(body.realizedPnlInr ?? 0),
-        positions,
-        pendingOrders,
-        quote,
-        side: body.side,
-        quantity: Number(body.quantity),
-        orderType: body.orderType === 'LIMIT' ? 'LIMIT' : 'MARKET',
-        limitPriceNative: body.limitPriceNative,
-        stopLossNative: body.stopLossNative,
-        takeProfitNative: body.takeProfitNative,
-      });
-      res.json(result);
-    } catch (error) {
-      res.status(500).json({
-        ok: false,
-        errorCode: 'ERR_ENGINE_FAILURE',
-        message: error instanceof Error ? error.message : 'Unable to process demo order.',
-      });
-    }
-  });
-
-  app.post('/api/demo/positions/close', (req, res) => {
-    try {
-      const body = req.body as {
-        uid?: string;
-        virtualBalanceInr?: number;
-        realizedPnlInr?: number;
-        position?: DemoPosition;
-        quote?: Partial<QuoteInput>;
-        closeQuantity?: number;
-        reason?: ClosePositionReason;
-      };
-
-      const uid = validateAuthenticatedUid(body?.uid);
-      if (!uid) {
-        res.status(401).json({
-          ok: false,
-          errorCode: 'ERR_AUTH_REQUIRED',
-          message: 'Please log in and verify your email before managing positions.',
-        });
-        return;
-      }
-
-      if (!body?.position) {
-        res.status(400).json({ ok: false, errorCode: 'ERR_POSITION_REQUIRED', message: 'Open position payload is required.' });
-        return;
-      }
-      if (body.position.uid && body.position.uid !== uid) {
-        res.status(403).json({
-          ok: false,
-          errorCode: 'ERR_UID_MISMATCH',
-          message: 'Cross-user position modification is not permitted.',
-        });
-        return;
-      }
-
-      const serverQuote = resolveServerQuote(body.quote);
-      const exitPriceNative = serverQuote?.priceNative ?? body.quote?.priceNative ?? body.position.avgBuyPriceNative;
-      const exitPriceInr = serverQuote?.priceInr ?? body.quote?.priceInr ?? body.position.avgBuyPriceInr;
-
-      const result = calculateClosePosition({
-        uid,
-        virtualBalanceInr: Number(body.virtualBalanceInr ?? 0),
-        realizedPnlInr: Number(body.realizedPnlInr ?? 0),
-        position: body.position,
-        exitPriceNative: Number(exitPriceNative),
-        exitPriceInr: Number(exitPriceInr),
-        closeQuantity: body.closeQuantity !== undefined ? Number(body.closeQuantity) : undefined,
-        reason: body.reason,
-        dataSource: serverQuote?.dataSource || body.quote?.dataSource || 'demo',
-      });
-      res.json(result);
-    } catch (error) {
-      res.status(500).json({
-        ok: false,
-        errorCode: 'ERR_CLOSE_FAILURE',
-        message: error instanceof Error ? error.message : 'Unable to close position.',
-      });
-    }
-  });
-
-  app.post('/api/demo/positions/sl-tp', (req, res) => {
-    try {
-      const body = req.body as {
-        uid?: string;
-        position?: DemoPosition;
-        quote?: Partial<QuoteInput>;
-        stopLossNative?: number | null;
-        takeProfitNative?: number | null;
-      };
-
-      const uid = validateAuthenticatedUid(body?.uid);
-      if (!uid) {
-        res.status(401).json({
-          ok: false,
-          errorCode: 'ERR_AUTH_REQUIRED',
-          message: 'Please log in and verify your email before editing SL/TP.',
-        });
-        return;
-      }
-
-      if (!body?.position) {
-        res.status(400).json({ ok: false, errorCode: 'ERR_POSITION_REQUIRED', message: 'Open position payload is required.' });
-        return;
-      }
-      if (body.position.uid && body.position.uid !== uid) {
-        res.status(403).json({
-          ok: false,
-          errorCode: 'ERR_UID_MISMATCH',
-          message: 'Cross-user position modification is not permitted.',
-        });
-        return;
-      }
-
-      const serverQuote = resolveServerQuote(body.quote);
-      const currentPriceNative = serverQuote?.priceNative ?? body.quote?.priceNative ?? body.position.avgBuyPriceNative;
-      const currentPriceInr = serverQuote?.priceInr ?? body.quote?.priceInr ?? body.position.avgBuyPriceInr;
-
-      const result = calculateUpdatePositionSlTp({
-        position: body.position,
-        currentPriceNative: Number(currentPriceNative),
-        currentPriceInr: Number(currentPriceInr),
-        stopLossNative: body.stopLossNative,
-        takeProfitNative: body.takeProfitNative,
-      });
-      res.json(result);
-    } catch (error) {
-      res.status(500).json({
-        ok: false,
-        errorCode: 'ERR_SLTP_FAILURE',
-        message: error instanceof Error ? error.message : 'Unable to update Stop Loss / Take Profit.',
-      });
-    }
-  });
-
-  app.post('/api/demo/orders/cancel', (req, res) => {
-    try {
-      const body = req.body as {
-        uid?: string;
-        virtualBalanceInr?: number;
-        realizedPnlInr?: number;
-        order?: DemoTrade;
-      };
-
-      const uid = validateAuthenticatedUid(body?.uid);
-      if (!uid) {
-        res.status(401).json({
-          ok: false,
-          errorCode: 'ERR_AUTH_REQUIRED',
-          message: 'Please log in and verify your email before cancelling orders.',
-        });
-        return;
-      }
-
-      if (!body?.order) {
-        res.status(400).json({ ok: false, errorCode: 'ERR_ORDER_NOT_FOUND', message: 'Order payload is required.' });
-        return;
-      }
-      if (body.order.uid && body.order.uid !== uid) {
-        res.status(403).json({
-          ok: false,
-          errorCode: 'ERR_UID_MISMATCH',
-          message: 'Cross-user order cancellation is not permitted.',
-        });
-        return;
-      }
-
-      const result = calculateCancelPendingOrder({
-        virtualBalanceInr: Number(body.virtualBalanceInr ?? 0),
-        realizedPnlInr: Number(body.realizedPnlInr ?? 0),
-        order: body.order,
-      });
-      res.json(result);
-    } catch (error) {
-      res.status(500).json({
-        ok: false,
-        errorCode: 'ERR_CANCEL_FAILURE',
-        message: error instanceof Error ? error.message : 'Unable to cancel order.',
-      });
-    }
-  });
-
-  app.post('/api/demo/positions/evaluate', (req, res) => {
-    try {
-      const body = req.body as {
-        uid?: string;
-        virtualBalanceInr?: number;
-        realizedPnlInr?: number;
-        positions?: DemoPosition[];
-        pendingOrders?: DemoTrade[];
-        quotesByAssetId?: Record<string, { priceNative: number; priceInr: number; changePercent?: number }>;
-      };
-
-      const uid = validateAuthenticatedUid(body?.uid);
-      if (!uid) {
-        res.status(401).json({
-          ok: false,
-          errorCode: 'ERR_AUTH_REQUIRED',
-          message: 'Authentication is required to evaluate portfolio positions.',
-        });
-        return;
-      }
-
-      const positions = Array.isArray(body.positions) ? body.positions : [];
-      const pendingOrders = Array.isArray(body.pendingOrders) ? body.pendingOrders : [];
-      if (
-        positions.some((p) => p?.uid && p.uid !== uid) ||
-        pendingOrders.some((o) => o?.uid && o.uid !== uid)
-      ) {
-        res.status(403).json({
-          ok: false,
-          errorCode: 'ERR_UID_MISMATCH',
-          message: 'Cross-user portfolio evaluation is not permitted.',
-        });
-        return;
-      }
-
-      const mergedQuotes: Record<string, { priceNative: number; priceInr: number; changePercent: number }> = {};
-      if (body.quotesByAssetId && typeof body.quotesByAssetId === 'object') {
-        for (const [k, q] of Object.entries(body.quotesByAssetId)) {
-          if (q && typeof q.priceNative === 'number' && typeof q.priceInr === 'number') {
-            mergedQuotes[k] = {
-              priceNative: q.priceNative,
-              priceInr: q.priceInr,
-              changePercent: typeof q.changePercent === 'number' ? q.changePercent : 0,
-            };
-          }
-        }
-      }
-
-      for (const pos of positions) {
-        const tick = liveTickStore.get(sanitizeId(pos.assetId));
-        if (tick && tick.priceInr > 0 && tick.priceNative > 0) {
-          mergedQuotes[pos.assetId] = {
-            priceNative: tick.priceNative,
-            priceInr: tick.priceInr,
-            changePercent: tick.changePercent,
-          };
-        }
-      }
-
-      const valuation = evaluatePortfolioAndPositions({
-        virtualBalanceInr: Number(body.virtualBalanceInr ?? 0),
-        realizedPnlInr: Number(body.realizedPnlInr ?? 0),
-        positions,
-        pendingOrders,
-        quotesByAssetId: mergedQuotes,
-      });
-      res.json(valuation);
-    } catch (error) {
-      res.status(500).json({
-        error: error instanceof Error ? error.message : 'Unable to evaluate portfolio positions.',
       });
     }
   });
@@ -4127,9 +3827,26 @@ async function startServer() {
   }
 
   const httpServer = http.createServer(app);
-  wss = new WebSocketServer({ server: httpServer, path: '/ws/market' });
+  const MAX_WS_CLIENTS = 200;
+  wss = new WebSocketServer({
+    server: httpServer,
+    path: '/ws/market',
+    maxPayload: 1024,
+  });
 
-  wss.on('connection', (socket) => {
+  wss.on('connection', (socket, req) => {
+    const reqOrigin = req.headers.origin;
+    if (reqOrigin && !isAllowedOrigin(reqOrigin)) {
+      socket.close(1008, 'Origin not allowed');
+      return;
+    }
+    if ((wss?.clients.size || 0) > MAX_WS_CLIENTS) {
+      socket.close(1013, 'Server busy');
+      return;
+    }
+    socket.on('error', () => {
+      // Ignore client socket errors safely
+    });
     const snapshot = Array.from(liveTickStore.values());
     socket.send(
       JSON.stringify({

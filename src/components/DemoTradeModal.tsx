@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -22,7 +22,10 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext.tsx';
 import { useTrading } from '../context/TradingContext.tsx';
+import { useProSuite } from '../context/ProSuiteContext.tsx';
 import { useAdMobOptional } from '../context/AdMobContext.tsx';
+import { getProLabels } from '../utils/proLabels.ts';
+import { estimateTradingCharges, getExecutionGuardrails } from '../utils/tradingCharges.ts';
 import type { MarketAsset, OrderStatus, OrderType, PositionSide } from '../types/market.ts';
 import type { ChartPrefillPayload } from '../types/chartTools.ts';
 import { formatChartPriceInput } from '../utils/chartGeometry.ts';
@@ -42,6 +45,8 @@ import {
   calcLiquidationPrice,
   setTrailingStop,
 } from '../lib/proTradingExtras.ts';
+import { TradeGuardPanel } from './TradeGuardPanel.tsx';
+import { recordAiAssistedTrade } from '../utils/aiTradeTracker.ts';
 
 interface DemoTradeModalProps {
   asset: MarketAsset;
@@ -64,7 +69,9 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
   prefill,
   onClose,
 }) => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const L = getProLabels(language);
+  const { enabled: proSuiteOn, chargesEnabled, setFeatureEnabled } = useProSuite();
   const {
     authReady,
     firebaseUser,
@@ -72,6 +79,7 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
     isSyncingCloud,
     account,
     positions,
+    closedPositions,
     reservedBuyInr,
     getReservedSellQuantity,
     getAvailableSellQuantity,
@@ -140,6 +148,21 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
   );
   const [step, setStep] = useState<'entry' | 'confirm' | 'cancelled_preview' | 'done'>('entry');
   const [submitting, setSubmitting] = useState(false);
+  const [slideProgress, setSlideProgress] = useState(0);
+
+  useEffect(() => {
+    if (step !== 'confirm') setSlideProgress(0);
+  }, [step]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, submitting]);
   const [lastOrderStatus, setLastOrderStatus] = useState<OrderStatus>('EXECUTED');
   const [feedback, setFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
@@ -583,6 +606,16 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
         takeProfitNative: parsedTpNative,
       });
       if (result.ok) {
+        if (prefill?.sourceTag === 'AI_SIGNAL') {
+          recordAiAssistedTrade({
+            assetId: safeId,
+            symbol: liveAsset.symbol,
+            market: liveAsset.market,
+            side,
+            timeframe: prefill.aiMeta?.timeframe || '15m',
+            confidence: prefill.aiMeta?.confidence || 0,
+          });
+        }
         if (validTrailPct > 0 && orderMode === 'MARKET') {
           setTrailingStop(
             safeId,
@@ -1619,6 +1652,20 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                 )}
               </div>
 
+              {/* Daily Loss Guard, Position Size Calculator & Pre-Trade Checklist */}
+              <TradeGuardPanel
+                market={liveAsset.market}
+                entryNative={effectiveUnitPriceNative}
+                stopLossNative={parsedSlNative && Number.isFinite(parsedSlNative) && parsedSlNative > 0 ? parsedSlNative : null}
+                fxMultiplier={fxMultiplier}
+                closedPositions={closedPositions}
+                onApplyQty={(q) => {
+                  setQtyInput(String(q));
+                  setQtySource('qty');
+                  setFeedback(null);
+                }}
+              />
+
               {positionIntent.opensMarginShort && (
                 <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
                   {t('shortMarginNote')}
@@ -1637,12 +1684,72 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
                     {formatInr(orderTotalInr)}
                   </span>
                 </div>
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-slate-500">Est. Trading Fee (0.05% sim.)</span>
-                  <span className="font-mono tabular-nums text-amber-700 font-semibold" dir="ltr">
-                    {formatInr(estimatedFeeInr)}
-                  </span>
-                </div>
+                {(() => {
+                  const chargeInfo = estimateTradingCharges(liveAsset.market, side, orderTotalInr);
+                  const guard = getExecutionGuardrails(liveAsset.market, liveAsset.symbol);
+                  const showDetailedCharges = proSuiteOn && chargesEnabled;
+                  const marketClosed = liveAsset.quoteStatus === 'closed';
+                  return (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="text-slate-500 inline-flex items-center gap-1.5">
+                          {L.estChargesTitle}
+                          {proSuiteOn && (
+                            <button
+                              type="button"
+                              onClick={() => setFeatureEnabled('charges', !chargesEnabled)}
+                              className="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 hover:bg-slate-200"
+                            >
+                              {chargesEnabled ? L.estChargesToggleOn : L.estChargesToggleOff}
+                            </button>
+                          )}
+                        </span>
+                        <span className="font-mono tabular-nums text-amber-700 font-semibold" dir="ltr">
+                          {formatInr(showDetailedCharges ? chargeInfo.totalChargesInr : estimatedFeeInr)}
+                        </span>
+                      </div>
+                      {showDetailedCharges && orderTotalInr > 0 && (
+                        <div className="rounded-lg bg-slate-50 border border-slate-200 p-2 text-[10.5px] text-slate-600 space-y-1 font-mono tabular-nums">
+                          <div className="flex justify-between">
+                            <span className="font-sans">{L.brokerage}</span>
+                            <span>{formatInr(chargeInfo.brokerageInr)}</span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="font-sans">{L.taxesAndFees}</span>
+                            <span>
+                              {formatInr(
+                                chargeInfo.sttOrRegulatoryInr +
+                                  chargeInfo.exchangeAndSebiInr +
+                                  chargeInfo.stampDutyInr +
+                                  chargeInfo.gstInr
+                              )}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="font-sans">{L.estSpread} ({guard.spreadBps} bps)</span>
+                            <span>{formatInr(chargeInfo.estimatedSpreadInr)}</span>
+                          </div>
+                          <div className="text-[9.5px] font-sans text-slate-500 pt-0.5 border-t border-slate-200">
+                            {chargeInfo.noteLabel} ({chargeInfo.effectivePct.toFixed(3)}%)
+                          </div>
+                        </div>
+                      )}
+                      {guard.lotSizeHint && (
+                        <div className="text-[10.5px] text-slate-500 flex items-center justify-between">
+                          <span>{L.lotHint}</span>
+                          <span className="font-mono font-bold text-slate-700">
+                            1 lot = {guard.lotSizeHint} qty
+                          </span>
+                        </div>
+                      )}
+                      {marketClosed && guard.amoWhenClosed && (
+                        <div className="p-2 rounded-lg bg-amber-50 border border-amber-200 text-[10.5px] text-amber-900">
+                          {L.amoHint}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-slate-600 font-semibold">Required Balance</span>
                   <span
@@ -1799,6 +1906,53 @@ export const DemoTradeModal: React.FC<DemoTradeModalProps> = ({
               </div>
 
               <div className="space-y-2.5">
+                {/* Slide-to-Confirm Order Guard */}
+                <div
+                  className={`relative h-12 rounded-xl border px-3 flex items-center overflow-hidden ${
+                    side === 'BUY'
+                      ? 'bg-emerald-50 border-emerald-200'
+                      : 'bg-red-50 border-red-200'
+                  }`}
+                >
+                  <div
+                    className={`pointer-events-none absolute inset-y-0 start-0 transition-all ${
+                      side === 'BUY' ? 'bg-emerald-200/70' : 'bg-red-200/70'
+                    }`}
+                    style={{ width: `${slideProgress}%` }}
+                  />
+                  <span className="pointer-events-none relative z-10 w-full text-center text-[11px] font-extrabold text-slate-700">
+                    {submitting
+                      ? t('executing')
+                      : side === 'BUY'
+                        ? '⟶ Slide to Confirm BUY'
+                        : '⟶ Slide to Confirm SELL'}
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    step={1}
+                    disabled={submitting}
+                    aria-label={side === 'BUY' ? 'Slide to confirm buy' : 'Slide to confirm sell'}
+                    value={slideProgress}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      setSlideProgress(val);
+                      if (val >= 96 && !submitting) {
+                        setSlideProgress(100);
+                        void handleConfirmExecute();
+                      }
+                    }}
+                    onMouseUp={() => {
+                      if (slideProgress < 96) setSlideProgress(0);
+                    }}
+                    onTouchEnd={() => {
+                      if (slideProgress < 96) setSlideProgress(0);
+                    }}
+                    className="absolute inset-0 z-20 w-full h-full opacity-0 cursor-pointer"
+                  />
+                </div>
+
                 <button
                   type="button"
                   disabled={submitting}

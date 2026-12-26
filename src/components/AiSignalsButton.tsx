@@ -1,6 +1,7 @@
 import React from 'react';
 import { BellRing, Sparkles, TrendingDown, TrendingUp, X } from 'lucide-react';
 import { useAiSignals } from '../context/AiSignalsContext.tsx';
+import { useLanguage } from '../context/LanguageContext.tsx';
 import { formatNativeAssetPrice } from '../utils/formatters.ts';
 
 interface AiSignalsToggleButtonProps {
@@ -20,6 +21,8 @@ export const AiSignalsToggleButton: React.FC<AiSignalsToggleButtonProps> = ({
   className = '',
 }) => {
   const { aiSignalsEnabled, toggleAiSignals } = useAiSignals();
+  const { language } = useLanguage();
+  const isHindi = language === 'hi';
 
   const onStyle =
     surface === 'dark'
@@ -36,8 +39,16 @@ export const AiSignalsToggleButton: React.FC<AiSignalsToggleButtonProps> = ({
       type="button"
       onClick={toggleAiSignals}
       aria-pressed={aiSignalsEnabled}
-      aria-label={`AI Smart Buy & Sell Signals: ${aiSignalsEnabled ? 'ON' : 'OFF'}. Tap to turn ${aiSignalsEnabled ? 'OFF' : 'ON'}.`}
-      title={`AI Smart Buy & Sell Signals is ${aiSignalsEnabled ? 'ON' : 'OFF'} (suggestions only, no auto-trade)`}
+      aria-label={
+        isHindi
+          ? `AI स्मार्ट सिग्नल्स: ${aiSignalsEnabled ? 'चालू' : 'बंद'}। बदलने के लिए टैप करें।`
+          : `AI Smart Buy & Sell Signals: ${aiSignalsEnabled ? 'ON' : 'OFF'}. Tap to turn ${aiSignalsEnabled ? 'OFF' : 'ON'}.`
+      }
+      title={
+        isHindi
+          ? `AI स्मार्ट सिग्नल्स अभी ${aiSignalsEnabled ? 'चालू (ON)' : 'बंद (OFF)'} है (केवल सुझाव, अपने आप ट्रेड नहीं)`
+          : `AI Smart Buy & Sell Signals is ${aiSignalsEnabled ? 'ON' : 'OFF'} (suggestions only, no auto-trade)`
+      }
       className={`min-h-[36px] ${compact ? 'px-2' : 'px-2.5 sm:px-3'} rounded-xl border text-[11px] sm:text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
         aiSignalsEnabled ? onStyle : offStyle
       } ${className}`}
@@ -82,6 +93,8 @@ export const AiSignalsToggleButton: React.FC<AiSignalsToggleButtonProps> = ({
 export const AiSignalsAlertBanner: React.FC = () => {
   const { aiSignalsEnabled, signalAlerts, dismissSignalAlert, clearSignalAlerts, setAiSignalsEnabled } =
     useAiSignals();
+  const { language } = useLanguage();
+  const isHindi = language === 'hi';
 
   if (!aiSignalsEnabled || signalAlerts.length === 0) return null;
 
@@ -99,7 +112,9 @@ export const AiSignalsAlertBanner: React.FC = () => {
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-center gap-1.5 text-[11px] font-extrabold">
             <BellRing className={`w-3.5 h-3.5 shrink-0 ${isBuy ? 'text-emerald-400' : 'text-red-400'}`} />
-            <span className="uppercase tracking-wide text-slate-300">AI Signal Alert</span>
+            <span className="uppercase tracking-wide text-slate-300">
+              {isHindi ? 'AI सिग्नल अलर्ट' : 'AI Signal Alert'}
+            </span>
             <span
               className={`px-1.5 py-0.5 rounded text-[10px] font-mono ${
                 isBuy ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
@@ -111,7 +126,7 @@ export const AiSignalsAlertBanner: React.FC = () => {
           <button
             type="button"
             onClick={() => dismissSignalAlert(latest.id)}
-            aria-label="Dismiss AI signal alert"
+            aria-label={isHindi ? 'अलर्ट बंद करें' : 'Dismiss AI signal alert'}
             className="text-slate-400 hover:text-white p-0.5"
           >
             <X className="w-3.5 h-3.5" />
@@ -141,7 +156,7 @@ export const AiSignalsAlertBanner: React.FC = () => {
         <p className="text-[11px] text-slate-300 leading-snug">{latest.summary}</p>
 
         <div className="flex items-center justify-between gap-2 pt-1 text-[10px] text-slate-400 border-t border-white/10">
-          <span>Suggestion only · No auto-trade</span>
+          <span>{isHindi ? 'केवल सुझाव · अपने आप ट्रेड नहीं' : 'Suggestion only · No auto-trade'}</span>
           <div className="flex items-center gap-2 shrink-0">
             {signalAlerts.length > 1 && (
               <button
@@ -149,7 +164,7 @@ export const AiSignalsAlertBanner: React.FC = () => {
                 onClick={clearSignalAlerts}
                 className="font-bold text-slate-300 hover:text-white"
               >
-                Clear ({signalAlerts.length})
+                {isHindi ? `साफ़ करें (${signalAlerts.length})` : `Clear (${signalAlerts.length})`}
               </button>
             )}
             <button
@@ -157,7 +172,7 @@ export const AiSignalsAlertBanner: React.FC = () => {
               onClick={() => setAiSignalsEnabled(false)}
               className="font-bold text-red-300 hover:text-red-200"
             >
-              Turn OFF
+              {isHindi ? 'बंद करें' : 'Turn OFF'}
             </button>
           </div>
         </div>

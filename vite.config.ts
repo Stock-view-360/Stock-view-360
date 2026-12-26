@@ -111,17 +111,42 @@ export default defineConfig(() => {
       },
     },
     build: {
-      rollupOptions: {
+      chunkSizeWarningLimit: 700,
+      rolldownOptions: {
         output: {
-          manualChunks(id) {
-            if (id.includes('node_modules')) {
-              if (id.includes('firebase')) return 'vendor-firebase';
-              if (id.includes('lucide-react')) return 'vendor-icons';
-              if (id.includes('react-dom') || id.includes('/react/')) return 'vendor-react';
-            }
-            if (id.includes('/src/components/InteractiveChart')) return 'feature-chart';
-            if (id.includes('/src/i18n/')) return 'feature-i18n';
-            return undefined;
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor-firebase',
+                test: /node_modules[\\/](firebase|@firebase)/,
+                priority: 40,
+              },
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/,
+                priority: 30,
+              },
+              {
+                name: 'vendor-icons',
+                test: /node_modules[\\/]lucide-react[\\/]/,
+                priority: 25,
+              },
+              {
+                name: 'feature-i18n',
+                test: /src[\\/]i18n[\\/]/,
+                priority: 20,
+              },
+              {
+                name: 'feature-chart',
+                test: /src[\\/]components[\\/]InteractiveChart\.tsx$/,
+                priority: 15,
+              },
+              {
+                name: 'feature-ai',
+                test: /src[\\/](utils[\\/]aiSignals|components[\\/]AiSignalsPanel)\.tsx?$/,
+                priority: 12,
+              },
+            ],
           },
         },
       },

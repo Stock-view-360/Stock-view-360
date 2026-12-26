@@ -69,6 +69,7 @@ service cloud.firestore {
         && data.displayName.size() >= 1 && data.displayName.size() <= 100
         && data.email is string
         && data.email.size() >= 3 && data.email.size() <= 200
+        && data.email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$')
         && data.virtualBalanceInr is number
         && data.virtualBalanceInr >= 0 && data.virtualBalanceInr <= 1000000000
         && data.realizedPnlInr is number
@@ -76,7 +77,7 @@ service cloud.firestore {
         && data.currencyPreference is string
         && isValidCurrencyPref(data.currencyPreference)
         && (!('languagePreference' in data) || (data.languagePreference is string && data.languagePreference.size() <= 10 && isValidLanguage(data.languagePreference)))
-        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500 && (data.photoURL == '' || data.photoURL.matches('^https://.*'))))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -250,6 +251,45 @@ service cloud.firestore {
         && data.addedAt is timestamp;
     }
 
+    function isValidProSuiteState(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'enabled', 'replayEnabled', 'splitChartEnabled',
+          'alertsEnabled', 'journalEnabled', 'chargesEnabled',
+          'alertsJson', 'journalNotesJson', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'enabled', 'replayEnabled', 'splitChartEnabled',
+          'alertsEnabled', 'journalEnabled', 'chargesEnabled',
+          'alertsJson', 'journalNotesJson', 'updatedAt'
+        ])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.enabled is bool
+        && data.replayEnabled is bool
+        && data.splitChartEnabled is bool
+        && data.alertsEnabled is bool
+        && data.journalEnabled is bool
+        && data.chargesEnabled is bool
+        && data.alertsJson is string && data.alertsJson.size() <= 24000
+        && data.journalNotesJson is string && data.journalNotesJson.size() <= 32000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChartDrawingsDoc(data, userId, chartKey) {
+      return data.keys().hasAll(['uid', 'chartKey', 'drawingsJson', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'chartKey', 'drawingsJson', 'updatedAt'])
+        && data.uid is string
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.chartKey is string
+        && data.chartKey.size() >= 1 && data.chartKey.size() <= 80
+        && data.chartKey.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.chartKey == chartKey
+        && data.drawingsJson is string && data.drawingsJson.size() <= 48000
+        && data.updatedAt is timestamp;
+    }
+
     // Connection test doc (read-only ping for SDK startup check)
     match /test/connection {
       allow get: if true;
@@ -377,6 +417,47 @@ service cloud.firestore {
           && exists(/databases/$(database)/documents/users/$(userId));
         allow update: if false;
         allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+      }
+
+      // Cloud-synced Pro Suite Settings, Smart Alerts & Trade Journal Notes (single bounded doc 'state')
+      match /proSuite/{docId} {
+        allow get: if isValidId(userId) && docId == 'state' && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && docId == 'state'
+          && isOwner(userId)
+          && isValidProSuiteState(incoming(), userId)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && docId == 'state'
+          && isOwner(userId)
+          && isValidProSuiteState(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isValidId(userId) && docId == 'state' && isOwner(userId);
+      }
+
+      // Cloud-synced per-symbol chart trendlines & drawings (strictly owner-scoped, bounded JSON)
+      match /chartDrawings/{chartKey} {
+        allow get: if isValidId(userId) && isValidId(chartKey) && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && isValidId(chartKey)
+          && isOwner(userId)
+          && isValidChartDrawingsDoc(incoming(), userId, chartKey)
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(chartKey)
+          && isOwner(userId)
+          && isValidChartDrawingsDoc(incoming(), userId, chartKey)
+          && incoming().uid == existing().uid
+          && incoming().chartKey == existing().chartKey
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+        allow delete: if isValidId(userId) && isValidId(chartKey) && isOwner(userId);
       }
     }
   }

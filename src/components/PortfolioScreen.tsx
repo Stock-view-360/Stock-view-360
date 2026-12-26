@@ -24,6 +24,7 @@ import { BookOpenCheck } from 'lucide-react';
 import { useTrading } from '../context/TradingContext.tsx';
 import { useLanguage } from '../context/LanguageContext.tsx';
 import { useProSuite } from '../context/ProSuiteContext.tsx';
+import { getProLabels } from '../utils/proLabels.ts';
 
 const TradeJournalPanel = lazy(() =>
   import('./TradeJournalPanel.tsx').then((m) => ({ default: m.TradeJournalPanel }))
@@ -51,6 +52,7 @@ import { DemoTradeModal } from './DemoTradeModal.tsx';
 import { ClosePositionModal } from './ClosePositionModal.tsx';
 import { EditSlTpModal } from './EditSlTpModal.tsx';
 import { LiveTickFlash } from './LiveTickValue.tsx';
+import { PortfolioAllocationCard } from './PortfolioAllocationCard.tsx';
 
 interface PortfolioScreenProps {
   onNavigate: (screen: AppScreen) => void;
@@ -887,7 +889,7 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
               }`}
             >
               <BookOpenCheck className="w-3.5 h-3.5" />
-              Journal &amp; Report
+              {getProLabels(language).journalTab}
             </button>
           )}
         </div>
@@ -953,8 +955,17 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
       )}
 
       {/* TAB 1: OPEN POSITIONS */}
-      {activeTab === 'positions' &&
-        (positions.length === 0 ? (
+      {activeTab === 'positions' && (
+        <div className="space-y-4">
+          <PortfolioAllocationCard
+            positions={positions}
+            positionMetrics={positionMetrics}
+            availableCashInr={portfolioMetrics.cashBalanceInr}
+            totalPortfolioInr={portfolioMetrics.totalPortfolioValueInr}
+            totalPnlPercent={portfolioMetrics.totalPnlPercent}
+            closedPositions={closedPositions}
+          />
+          {positions.length === 0 ? (
           <div className="rounded-2xl border border-slate-200 bg-white p-10 text-center space-y-3">
             <div className="w-12 h-12 rounded-2xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
               <TrendingUp className="w-6 h-6" />
@@ -1184,7 +1195,9 @@ export const PortfolioScreen: React.FC<PortfolioScreenProps> = ({
               );
             })}
           </div>
-        ))}
+        )}
+        </div>
+      )}
 
       {/* TAB 2: CLOSED POSITIONS */}
       {activeTab === 'closed' &&

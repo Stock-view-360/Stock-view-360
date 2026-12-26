@@ -7,6 +7,8 @@ import {
   SkipForward,
   X,
 } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext.tsx';
+import { getProLabels } from '../utils/proLabels.ts';
 import { apiUrl, hasConfiguredBackend } from '../lib/apiBase.ts';
 import { getFallbackChart } from '../lib/clientMarketFallback.ts';
 import type { ChartPoint, ChartTimeframe, MarketId } from '../types/market.ts';
@@ -291,6 +293,8 @@ export const MarketReplayModal: React.FC<MarketReplayModalProps> = ({
     setPosition(null);
   };
 
+  const { language } = useLanguage();
+  const L = getProLabels(language);
   const pricePrefix = currency === 'INR' ? '₹' : currency === 'USD' ? '$' : '';
   const fmtPnl = (v: number) =>
     `${v >= 0 ? '+' : '-'}${pricePrefix}${Math.abs(v).toLocaleString('en-IN', {
@@ -305,7 +309,7 @@ export const MarketReplayModal: React.FC<MarketReplayModalProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-white/10 bg-[#0A0F1A]">
           <div className="flex items-center gap-2 min-w-0">
             <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 text-[10px] font-extrabold uppercase tracking-wide">
-              Replay · Historical
+              {L.replayTitle}
             </span>
             <span className="text-sm font-extrabold truncate" dir="ltr">
               {symbol} {assetName ? `· ${assetName}` : ''}
@@ -403,7 +407,7 @@ export const MarketReplayModal: React.FC<MarketReplayModalProps> = ({
                 className="min-h-[36px] px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 text-xs font-extrabold inline-flex items-center gap-1.5"
               >
                 {playing ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                {playing ? 'Pause' : 'Play'}
+                {playing ? L.pause : L.play}
               </button>
               <button
                 type="button"
@@ -459,14 +463,14 @@ export const MarketReplayModal: React.FC<MarketReplayModalProps> = ({
                 onClick={() => handleReplayTrade('LONG')}
                 className="min-h-[36px] px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
               >
-                Practice BUY
+                {L.practiceBuy}
               </button>
               <button
                 type="button"
                 onClick={() => handleReplayTrade('SHORT')}
                 className="min-h-[36px] px-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold"
               >
-                Practice SELL
+                {L.practiceSell}
               </button>
               {position && (
                 <button
@@ -474,7 +478,7 @@ export const MarketReplayModal: React.FC<MarketReplayModalProps> = ({
                   onClick={handleCloseReplayPos}
                   className="min-h-[36px] px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold"
                 >
-                  Close ({fmtPnl(unrealizedPnl)})
+                  {L.close} ({fmtPnl(unrealizedPnl)})
                 </button>
               )}
             </div>

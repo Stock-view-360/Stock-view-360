@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom';
 import {
   Activity,
+  Anchor,
   ArrowUpRight,
+  Bell,
+  BellOff,
   Bookmark,
   Camera,
   CandlestickChart,
@@ -11,12 +14,20 @@ import {
   ChevronsRight,
   Circle,
   Clock,
+  Compass,
   Copy,
   Crosshair,
+  Eye,
+  EyeOff,
+  GitBranch,
   GitFork,
+  Highlighter,
+  Info,
   Layers,
+  Lock,
   Magnet,
   Maximize2,
+  MessageSquare,
   Minimize2,
   Minus,
   Moon,
@@ -40,6 +51,8 @@ import {
   TrendingUp,
   Type,
   Undo2,
+  Unlock,
+  Waves,
   X,
   ZoomIn,
   ZoomOut,
@@ -64,9 +77,24 @@ import {
   type ChartDrawingPoint,
   type ChartPrefillPayload,
   type ChartStyle,
+  type DrawingLineStyle,
   type DrawingToolType,
   type IndicatorConfig,
 } from '../types/chartTools.ts';
+import {
+  BREAKOUT_ALERT_TOOLS,
+  detectDrawingCross,
+  FIXED_MULTIPOINT_COUNTS,
+  FREEHAND_TOOLS,
+  getDrawingLineDash,
+  SINGLE_POINT_TOOLS,
+} from '../utils/advancedDrawings.ts';
+import { renderAdvancedDrawing } from '../utils/renderAdvancedDrawing.ts';
+import { DrawingObjectTree } from './DrawingObjectTree.tsx';
+import {
+  loadChartDrawingsFromCloud,
+  saveChartDrawingsToCloud,
+} from '../utils/chartDrawingsCloud.ts';
 import {
   formatFxPrice,
   formatInr,
@@ -142,6 +170,13 @@ interface InteractiveChartProps {
   onExitFullscreen?: () => void;
   onBuy?: (prefill?: ChartPrefillPayload) => void;
   onSell?: (prefill?: ChartPrefillPayload) => void;
+  aiSignalLevels?: {
+    action: 'BUY' | 'SELL' | 'HOLD';
+    entryNative: number;
+    stopLossNative: number;
+    target1Native: number;
+    target2Native?: number;
+  } | null;
 }
 
 const DEFAULT_TIMEFRAMES: ChartTimeframe[] = ['1m', '3m', '5m', '15m', '30m', '1h', '4h', '1D', '1W', '1M', '3M', '1Y'];
@@ -254,19 +289,22 @@ const ChartLiveExchangeClock: React.FC<{ marketId: MarketId }> = React.memo(({ m
   return <>{formatExchangeClock(now, marketId)}</>;
 });
 
-function isMultiPointTool(tool: DrawingToolType): tool is 'zigzag' | 'channel' | 'trendchannel' {
-  return tool === 'zigzag' || tool === 'channel' || tool === 'trendchannel';
+function isMultiPointTool(tool: DrawingToolType): tool is Exclude<DrawingToolType, 'cursor'> {
+  return (
+    tool === 'zigzag' ||
+    tool === 'channel' ||
+    tool === 'trendchannel' ||
+    tool in FIXED_MULTIPOINT_COUNTS
+  );
 }
 
 function isTwoPointTool(tool: DrawingToolType): tool is Exclude<DrawingToolType, 'cursor'> {
   return (
     tool !== 'cursor' &&
-    tool !== 'pricemarker' &&
+    !SINGLE_POINT_TOOLS.has(tool) &&
+    !FREEHAND_TOOLS.has(tool) &&
     !isMultiPointTool(tool) &&
-    tool !== 'hline' &&
-    tool !== 'vline' &&
-    tool !== 'text' &&
-    tool !== 'brush'
+    tool !== 'text'
   );
 }
 
@@ -364,6 +402,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
   onExitFullscreen,
   onBuy,
   onSell,
+  aiSignalLevels = null,
 }) => {
   const { t } = useLanguage();
   const {
@@ -372,6 +411,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     allAssetsMap,
     positions,
     pendingOrders,
+    trades,
     positionMetrics,
     executeDemoOrder,
     updatePositionSlTp,
@@ -472,6 +512,10 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     setPriceMarkerMode(active);
   }, []);
   const loadedAssetKeyRef = useRef<string>(`${marketId}:${symbol.toUpperCase()}`);
+  const [showObjectTree, setShowObjectTree] = useState(false);
+  const cloudSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevCrossPriceRef = useRef<number | null>(null);
+  const crossCooldownRef = useRef<Map<string, number>>(new Map());
   const [confirmClearDrawings, setConfirmClearDrawings] = useState(false);
   const confirmClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const triggerClearAllDrawings = useCallback(() => {
@@ -687,7 +731,38 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     // Prevent stale drawings from a previous symbol from overwriting the newly selected asset's storage
     if (loadedAssetKeyRef.current !== `${marketId}:${symbol.toUpperCase()}`) return;
     saveChartDrawings(marketId, symbol, drawings);
-  }, [marketId, symbol, drawings]);
+    // Debounced verified-owner Firestore cloud sync (single bounded doc per symbol)
+    if (!isTradingUnlocked) return;
+    if (cloudSyncTimerRef.current) clearTimeout(cloudSyncTimerRef.current);
+    cloudSyncTimerRef.current = setTimeout(() => {
+      void saveChartDrawingsToCloud(marketId, symbol, drawings);
+    }, 1800);
+    return () => {
+      if (cloudSyncTimerRef.current) clearTimeout(cloudSyncTimerRef.current);
+    };
+  }, [marketId, symbol, drawings, isTradingUnlocked]);
+
+  // One-time cloud hydration per verified user + symbol (merges seamlessly if local is empty)
+  useEffect(() => {
+    if (!isTradingUnlocked) return;
+    let cancelled = false;
+    void loadChartDrawingsFromCloud(marketId, symbol)
+      .then((cloudList) => {
+        if (cancelled || !cloudList || cloudList.length === 0) return;
+        const local = drawingsRef.current;
+        if (local.length === 0) {
+          drawingsRef.current = cloudList;
+          setDrawings(cloudList);
+          saveChartDrawings(marketId, symbol, cloudList);
+        }
+      })
+      .catch(() => {
+        // Offline / unverified safely falls back to localStorage
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [marketId, symbol, isTradingUnlocked]);
 
   const applyDrawingsMutation = useCallback(
     (updater: (prev: ChartDrawing[]) => ChartDrawing[]) => {
@@ -869,6 +944,27 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
         (o.market === marketId && o.symbol.toUpperCase() === symbol.toUpperCase())
     );
   }, [isTradingUnlocked, pendingOrders, resolvedAsset, marketId, symbol]);
+
+  const assetTradeMarkers = useMemo(() => {
+    if (!isTradingUnlocked || !Array.isArray(trades) || trades.length === 0) return [];
+    const targetId = resolvedAsset ? sanitizeFirestoreId(resolvedAsset.assetId) : '';
+    return trades
+      .filter(
+        (tr) =>
+          tr.status === 'EXECUTED' &&
+          tr.priceNative > 0 &&
+          ((targetId && tr.assetId === targetId) ||
+            (tr.market === marketId && tr.symbol.toUpperCase() === symbol.toUpperCase()))
+      )
+      .slice(0, 40)
+      .map((tr) => ({
+        id: tr.id,
+        side: tr.side,
+        timeMs: Date.parse(tr.executedAt || tr.createdAt || ''),
+        priceNative: tr.priceNative,
+      }))
+      .filter((m) => Number.isFinite(m.timeMs) && m.timeMs > 0);
+  }, [isTradingUnlocked, trades, resolvedAsset, marketId, symbol]);
 
   // Currency conversion ratio between chart axis values and native asset order values
   const { nativeToChartRatio, chartToNativeRatio, unitInrPerChartUnit } = useMemo(() => {
@@ -1535,6 +1631,35 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           : 0;
   const headerIsUp = headerPct >= 0;
 
+  // Live Trendline Breakout Alert Watcher (evaluates alertOnCross drawings on price ticks)
+  useEffect(() => {
+    if (!headerPrice || !Number.isFinite(headerPrice) || headerPrice <= 0) return;
+    const prev = prevCrossPriceRef.current;
+    prevCrossPriceRef.current = headerPrice;
+    if (prev === null || prev === headerPrice || points.length < 2) return;
+    const stepMs = estimateBarStepMs(points, timeframe);
+    const now = Date.now();
+    for (const dr of drawingsRef.current) {
+      if (!dr.alertOnCross || dr.hidden) continue;
+      const lastHit = crossCooldownRef.current.get(dr.id) ?? 0;
+      if (now - lastHit < 60_000) continue;
+      const cross = detectDrawingCross(dr, prev, headerPrice, points, stepMs);
+      if (cross) {
+        crossCooldownRef.current.set(dr.id, now);
+        const dirWord = cross === 'UP' ? 'crossed ABOVE' : 'crossed BELOW';
+        const msg = `${symbol} ${dirWord} ${dr.text || dr.tool.toUpperCase()} (${formatAxisPrice(headerPrice)})`;
+        setChartToast({ ok: cross === 'UP', message: `Alert: ${msg}` });
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          try {
+            new Notification('Stock View 360 Breakout Alert', { body: msg });
+          } catch {
+            // Ignore notification errors in restricted WebViews
+          }
+        }
+      }
+    }
+  }, [headerPrice, points, timeframe, symbol, formatAxisPrice]);
+
   // Dynamic right price scale width (wide enough for prices + draggable pill handles)
   const sampleAxisText = formatAxisPrice(headerPrice || (points[0]?.close ?? 100));
   const axisRightW = Math.max(
@@ -1700,9 +1825,11 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     openPos,
     posMetric: openPos ? positionMetrics[openPos.assetId] : undefined,
     assetPendingOrders,
+    assetTradeMarkers,
     nativeToChartRatio,
     chartToNativeRatio,
     unitInrPerChartUnit,
+    aiSignalLevels,
     t,
   });
 
@@ -1754,9 +1881,11 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     openPos,
     posMetric: openPos ? positionMetrics[openPos.assetId] : undefined,
     assetPendingOrders,
+    assetTradeMarkers,
     nativeToChartRatio,
     chartToNativeRatio,
     unitInrPerChartUnit,
+    aiSignalLevels,
     t,
   };
 
@@ -2412,12 +2541,50 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     const activeSelPtIdx = selectedPointIdxRef.current;
     const rBarDraw = (pt: ChartDrawingPoint) => resolveDrawingBarIndex(pt, rawPts, barStepMs);
     const renderDrawing = (dr: ChartDrawing, isPreview = false) => {
+      if (dr.hidden && !isPreview) return;
       const isSelected = dr.id === activeSelId;
       const baseStroke = clampStrokeWidth(dr.strokeWidth);
       ctx.save();
       ctx.strokeStyle = dr.color;
       ctx.lineWidth = isSelected ? baseStroke + 0.9 : baseStroke;
-      if (isPreview) ctx.setLineDash([4, 3]);
+      ctx.setLineDash(getDrawingLineDash(dr.lineStyle, isPreview));
+
+      if (
+        renderAdvancedDrawing({
+          ctx,
+          dr,
+          isSelected,
+          isPreview,
+          baseStroke,
+          rawPts,
+          padLeft: p.padLeft,
+          plotRight,
+          mainTop: p.paneRects.main.top,
+          mainBottom: p.paneRects.main.bottom,
+          darkTerminal: p.darkTerminal,
+          getBarX,
+          getPriceY,
+          rBarDraw,
+          formatAxisPrice: p.formatAxisPrice,
+        })
+      ) {
+        if (isSelected && !isPreview) {
+          ctx.setLineDash([]);
+          for (const pt of dr.points) {
+            const hx = getBarX(rBarDraw(pt));
+            const hy = getPriceY(pt.price);
+            ctx.fillStyle = '#FFFFFF';
+            ctx.strokeStyle = '#2962FF';
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.arc(hx, hy, 5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+        ctx.restore();
+        return;
+      }
 
       if (dr.tool === 'pricemarker' && dr.points[0]) {
         const mx = getBarX(rBarDraw(dr.points[0]));
@@ -3001,6 +3168,55 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       ctx.restore();
     }
 
+    // Executed Demo Trade Markers (B / S pins aligned to candle timestamps)
+    if (
+      p.assetTradeMarkers.length > 0 &&
+      hasVisibleBars &&
+      p.paneRects.main.height >= 130
+    ) {
+      ctx.save();
+      const firstTime = rawPts[0]?.timestamp ?? 0;
+      const lastTime = rawPts[rawPts.length - 1]?.timestamp ?? 0;
+      for (const tm of p.assetTradeMarkers) {
+        if (tm.timeMs < firstTime - 86_400_000 || tm.timeMs > lastTime + 86_400_000) continue;
+        // Find nearest bar index via binary search
+        let lo = 0;
+        let hi = rawPts.length - 1;
+        while (lo < hi) {
+          const mid = (lo + hi) >> 1;
+          if (rawPts[mid].timestamp < tm.timeMs) lo = mid + 1;
+          else hi = mid;
+        }
+        const bestIdx =
+          lo > 0 && Math.abs(rawPts[lo - 1].timestamp - tm.timeMs) < Math.abs(rawPts[lo].timestamp - tm.timeMs)
+            ? lo - 1
+            : lo;
+        if (bestIdx < firstVis || bestIdx > lastVis) continue;
+        const mx = getBarX(bestIdx);
+        if (mx < p.padLeft + 10 || mx > plotRight - 10) continue;
+        const isBuy = tm.side === 'BUY';
+        const priceChart = tm.priceNative * p.nativeToChartRatio;
+        const my = clamp(
+          getPriceY(priceChart) + (isBuy ? 16 : -16),
+          p.paneRects.main.top + 12,
+          p.paneRects.main.bottom - 12
+        );
+        ctx.fillStyle = isBuy ? '#10B981' : '#EF4444';
+        ctx.beginPath();
+        ctx.arc(mx, my, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = p.darkTerminal ? '#0B0E11' : '#FFFFFF';
+        ctx.stroke();
+        ctx.fillStyle = '#FFFFFF';
+        ctx.font = '800 9px "JetBrains Mono", ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(isBuy ? 'B' : 'S', mx, my + 0.5);
+      }
+      ctx.restore();
+    }
+
     const liveDrag = liveDragRef.current;
     const liveBrush = liveBrushRef.current;
     const activeDrawings = drawingsRef.current;
@@ -3367,6 +3583,48 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
           draggable: true,
           handleKind: 'draft_tp',
           leftTagText: `${p.t('targetLineLabel')} ${p.formatAxisPrice(tpP)} (${pct >= 0 ? '+' : ''}${pct.toFixed(1)}% · ${formatSignedInr(estPnlInr)}${rrText})`,
+        });
+      }
+    }
+
+    // AI SIGNAL REFERENCE LEVELS (Entry / SL / T1 / T2) — shown only while AI Signals is ON
+    if (p.aiSignalLevels) {
+      const lv = p.aiSignalLevels;
+      const entryC = lv.entryNative * p.nativeToChartRatio;
+      const slC = lv.stopLossNative * p.nativeToChartRatio;
+      const t1C = lv.target1Native * p.nativeToChartRatio;
+      const t2C = lv.target2Native ? lv.target2Native * p.nativeToChartRatio : null;
+
+      if (entryC > 0 && Number.isFinite(entryC)) {
+        drawTradeLine({
+          priceChart: entryC,
+          color: '#6366F1',
+          dashed: true,
+          leftTagText: `AI ${lv.action} ${p.formatAxisPrice(entryC)}`,
+        });
+      }
+      if (slC > 0 && Number.isFinite(slC)) {
+        drawTradeLine({
+          priceChart: slC,
+          color: '#EF4444',
+          dashed: true,
+          leftTagText: `AI SL ${p.formatAxisPrice(slC)}`,
+        });
+      }
+      if (t1C > 0 && Number.isFinite(t1C)) {
+        drawTradeLine({
+          priceChart: t1C,
+          color: '#10B981',
+          dashed: true,
+          leftTagText: `AI T1 ${p.formatAxisPrice(t1C)}`,
+        });
+      }
+      if (t2C !== null && t2C > 0 && Number.isFinite(t2C)) {
+        drawTradeLine({
+          priceChart: t2C,
+          color: '#059669',
+          dashed: true,
+          leftTagText: `AI T2 ${p.formatAxisPrice(t2C)}`,
         });
       }
     }
@@ -4050,6 +4308,8 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     openPos,
     positionMetrics,
     assetPendingOrders,
+    assetTradeMarkers,
+    aiSignalLevels,
     containerSize.width,
     effectiveHeight,
     headerPrice,
@@ -4733,7 +4993,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       return true;
     }
 
-    if (currentTool === 'hline' || currentTool === 'vline') {
+    if (currentTool === 'hline' || currentTool === 'vline' || currentTool === 'hray' || currentTool === 'crossline' || currentTool === 'avwap') {
       const created: ChartDrawing = {
         id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         tool: currentTool,
@@ -4761,6 +5021,35 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       return true;
     }
 
+    const fixedCount = FIXED_MULTIPOINT_COUNTS[currentTool];
+    if (fixedCount && !isChannelTool(currentTool)) {
+      const nextPts = [...multiDrawPtsRef.current, newPt];
+      if (nextPts.length < fixedCount) {
+        act.setMultiDrawPtsSync(nextPts);
+        scheduleDraw();
+      } else {
+        const created: ChartDrawing = {
+          id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          tool: currentTool as Exclude<DrawingToolType, 'cursor'>,
+          color: act.defaultDrawColor,
+          strokeWidth: act.defaultStrokeWidth,
+          points: nextPts.slice(0, fixedCount).map((pt) => ({ ...pt })),
+        };
+        const prev = drawingsRef.current;
+        const next = [...prev, created];
+        act.pushUndoSnapshot(prev);
+        drawingsRef.current = next;
+        selectedDrawingIdRef.current = created.id;
+        selectedPointIdxRef.current = created.points.length - 1;
+        act.setRawDrawings(next);
+        saveChartDrawings(marketId, symbol, next);
+        act.setSelectedDrawingId(created.id);
+        act.setSelectedPointIdx(created.points.length - 1);
+        act.exitDrawingModeSync();
+      }
+      return true;
+    }
+
     if (isChannelTool(currentTool)) {
       const nextPts = [...multiDrawPtsRef.current, newPt];
       if (nextPts.length < 3) {
@@ -4777,10 +5066,10 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
       return true;
     }
 
-    if (currentTool === 'brush') {
+    if (FREEHAND_TOOLS.has(currentTool)) {
       const created: ChartDrawing = {
         id: `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        tool: 'brush',
+        tool: currentTool === 'highlighter' ? 'highlighter' : 'brush',
         color: act.defaultDrawColor,
         strokeWidth: act.defaultStrokeWidth,
         points: [newPt],
@@ -4844,7 +5133,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     // Priority 1: Selected drawing — 44px endpoint touch targets with smart midpoint priority so short lines move easily
     if (selId) {
       const selDr = list.find((d) => d.id === selId);
-      if (selDr) {
+      if (selDr && !selDr.hidden && !selDr.locked) {
         let bestIdx = -1;
         let bestDist = 26;
         for (let pi = 0; pi < selDr.points.length; pi++) {
@@ -4899,6 +5188,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     // Priority 2: Drawing body / handles (top-most first; unselected lines favor selecting & moving the whole line)
     for (let i = list.length - 1; i >= 0; i--) {
       const dr = list[i];
+      if (dr.hidden || dr.locked) continue;
       if (dr.tool === 'pricemarker' && dr.points[0]) {
         const mx = getX(rBar(dr.points[0]));
         const my = getY(dr.points[0].price);
@@ -5051,7 +5341,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     const act = actionsRef.current;
     const created: ChartDrawing = {
       id: live.id,
-      tool: 'brush',
+      tool: activeToolRef.current === 'highlighter' ? 'highlighter' : 'brush',
       color: act.defaultDrawColor,
       strokeWidth: act.defaultStrokeWidth,
       points: live.points,
@@ -5268,7 +5558,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
         // Drawing tool tap / freehand brush drag / press-and-drag 2-pt Trend Line creation (reads authoritative synchronous ref)
         const currentTool = activeToolRef.current;
-        if (currentTool === 'brush') {
+        if (FREEHAND_TOOLS.has(currentTool)) {
           e.preventDefault();
           e.stopPropagation();
           const pt = buildDrawingPointFromClient(touch.clientX, touch.clientY);
@@ -6593,7 +6883,7 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
     // Drawing tool active -> freehand brush, 2-pt press-and-drag/tap-tap, or single/multi-pt placement (authoritative synchronous ref)
     const currentTool = activeToolRef.current;
-    if (currentTool === 'brush') {
+    if (FREEHAND_TOOLS.has(currentTool)) {
       const pt = buildDrawingPointFromClient(e.clientX, e.clientY);
       if (pt) {
         const newId = `drw_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -6925,18 +7215,35 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
     { id: 'trendline', label: t('toolTrendline'), icon: <TrendingUp className="w-4 h-4" /> },
     { id: 'zigzag', label: 'Zigzag Trend Line', icon: <Activity className="w-4 h-4" /> },
     { id: 'hline', label: t('toolHLine'), icon: <Minus className="w-4 h-4" /> },
+    { id: 'hray', label: 'Horizontal Ray', icon: <ChevronsRight className="w-4 h-4" /> },
     { id: 'vline', label: 'Vertical Line', icon: <MoveVertical className="w-4 h-4" /> },
-    { id: 'ray', label: t('toolRay'), icon: <ChevronsRight className="w-4 h-4" /> },
+    { id: 'crossline', label: 'Cross Line', icon: <Crosshair className="w-4 h-4" /> },
+    { id: 'ray', label: t('toolRay'), icon: <ChevronsRight className="w-4 h-4 -rotate-45" /> },
     { id: 'extline', label: 'Extended Line', icon: <MoveHorizontal className="w-4 h-4" /> },
+    { id: 'infoline', label: 'Info Line', icon: <Info className="w-4 h-4" /> },
+    { id: 'trendangle', label: 'Trend Angle', icon: <Compass className="w-4 h-4" /> },
     { id: 'channel', label: 'Parallel Channel', icon: <GitFork className="w-4 h-4" /> },
     { id: 'trendchannel', label: 'Trend Channel (3-pt)', icon: <GitFork className="w-4 h-4 rotate-180" /> },
+    { id: 'regchannel', label: 'Regression Trend (±2σ)', icon: <Activity className="w-4 h-4 text-cyan-400" /> },
+    { id: 'flatchannel', label: 'Flat Top/Bottom Channel', icon: <MoveHorizontal className="w-4 h-4 text-emerald-400" /> },
+    { id: 'disjointchannel', label: 'Disjoint Channel', icon: <GitBranch className="w-4 h-4 text-amber-400" /> },
+    { id: 'pitchfork', label: 'Andrews Pitchfork', icon: <GitFork className="w-4 h-4 text-violet-400" /> },
     { id: 'fib', label: t('toolFib'), icon: <Percent className="w-4 h-4" /> },
     { id: 'fibext', label: 'Fib Extension', icon: <Layers className="w-4 h-4" /> },
+    { id: 'fibchannel', label: 'Fib Channel', icon: <Layers className="w-4 h-4 text-amber-400" /> },
+    { id: 'fibtimezone', label: 'Fib Time Zone', icon: <Clock className="w-4 h-4 text-amber-400" /> },
+    { id: 'gannfan', label: 'Gann Fan', icon: <Compass className="w-4 h-4 text-rose-400" /> },
+    { id: 'avwap', label: 'Anchored VWAP', icon: <Anchor className="w-4 h-4 text-sky-400" /> },
+    { id: 'xabcd', label: 'Harmonic XABCD (5-pt)', icon: <Waves className="w-4 h-4 text-fuchsia-400" /> },
+    { id: 'headshoulders', label: 'Head & Shoulders (5-pt)', icon: <Activity className="w-4 h-4 text-rose-400" /> },
+    { id: 'elliott', label: 'Elliott Wave (6-pt)', icon: <Waves className="w-4 h-4 text-emerald-400" /> },
     { id: 'rect', label: t('toolRect'), icon: <Square className="w-4 h-4" /> },
     { id: 'circle', label: 'Circle / Ellipse', icon: <Circle className="w-4 h-4" /> },
     { id: 'brush', label: 'Brush Draw', icon: <Paintbrush className="w-4 h-4" /> },
+    { id: 'highlighter', label: 'Highlighter', icon: <Highlighter className="w-4 h-4 text-yellow-400" /> },
     { id: 'arrow', label: 'Arrow', icon: <ArrowUpRight className="w-4 h-4" /> },
     { id: 'text', label: 'Text Label', icon: <Type className="w-4 h-4" /> },
+    { id: 'callout', label: 'Callout Note', icon: <MessageSquare className="w-4 h-4" /> },
     { id: 'measure', label: 'Price Range', icon: <Ruler className="w-4 h-4" /> },
     { id: 'daterange', label: 'Date Range', icon: <Clock className="w-4 h-4" /> },
     { id: 'longpos', label: 'Long Position Tool', icon: <TrendingUp className="w-4 h-4 text-[#089981]" /> },
@@ -7842,6 +8149,23 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
 
             <button
               type="button"
+              onClick={() => setShowObjectTree((v) => !v)}
+              title="Object Tree (Layers)"
+              aria-label="Object Tree"
+              className={`w-9 h-9 rounded-lg flex items-center justify-center transition-colors shrink-0 relative ${
+                showObjectTree ? palette.btnActive : palette.btnIdle
+              }`}
+            >
+              <Layers className="w-4 h-4" />
+              {drawings.length > 0 && (
+                <span className="absolute -top-0.5 -end-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-blue-600 text-[8.5px] font-bold text-white flex items-center justify-center">
+                  {drawings.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
               onClick={() => setMagnetEnabled((v) => !v)}
               title={t('toolMagnet')}
               aria-label={t('toolMagnet')}
@@ -7979,6 +8303,44 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
             </div>
           )}
 
+          {/* TradingView-style Object Tree / Layer Manager */}
+          {showObjectTree && (
+            <DrawingObjectTree
+              drawings={drawings}
+              selectedId={selectedDrawingId}
+              darkTerminal={darkTerminal}
+              onSelect={(id) => {
+                setSelectedDrawingId(id);
+                selectedDrawingIdRef.current = id;
+                setSelectedPointIdx(null);
+                scheduleDraw();
+              }}
+              onToggleHide={(id) =>
+                applyDrawingsMutation((prev) =>
+                  prev.map((d) => (d.id === id ? { ...d, hidden: !d.hidden } : d))
+                )
+              }
+              onToggleLock={(id) =>
+                applyDrawingsMutation((prev) =>
+                  prev.map((d) => (d.id === id ? { ...d, locked: !d.locked } : d))
+                )
+              }
+              onToggleAlert={(id) =>
+                applyDrawingsMutation((prev) =>
+                  prev.map((d) => (d.id === id ? { ...d, alertOnCross: !d.alertOnCross } : d))
+                )
+              }
+              onDelete={(id) => {
+                applyDrawingsMutation((prev) => prev.filter((d) => d.id !== id));
+                if (selectedDrawingId === id) {
+                  setSelectedDrawingId(null);
+                  setSelectedPointIdx(null);
+                }
+              }}
+              onClose={() => setShowObjectTree(false)}
+            />
+          )}
+
           {/* Floating Drawing Edit Bar (Color, Thickness, Point Delete, Duplicate, Delete, Done) when any drawing is selected */}
           {selectedDrawingId && (() => {
             const selDr = drawings.find((d) => d.id === selectedDrawingId);
@@ -8076,7 +8438,75 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                     Del Pt #{targetPointIdx + 1}
                   </button>
                 )}
-                {selDr.tool === 'text' && (
+                <div className="h-4 w-px bg-slate-500/30 mx-0.5 shrink-0" />
+                {/* Line Style: Solid / Dashed / Dotted */}
+                <div className="flex items-center gap-0.5 shrink-0">
+                  {(['solid', 'dashed', 'dotted'] as DrawingLineStyle[]).map((ls) => (
+                    <button
+                      key={ls}
+                      type="button"
+                      title={`Line style: ${ls}`}
+                      onClick={() =>
+                        applyDrawingsMutation((prev) =>
+                          prev.map((d) => (d.id === selDr.id ? { ...d, lineStyle: ls } : d))
+                        )
+                      }
+                      className={`px-1.5 h-6 rounded-md text-[9.5px] font-bold shrink-0 ${
+                        (selDr.lineStyle || 'solid') === ls
+                          ? 'bg-[#2962FF] text-white'
+                          : 'hover:bg-slate-500/20'
+                      }`}
+                    >
+                      {ls === 'solid' ? '—' : ls === 'dashed' ? '- -' : '···'}
+                    </button>
+                  ))}
+                </div>
+                {BREAKOUT_ALERT_TOOLS.has(selDr.tool) && (
+                  <button
+                    type="button"
+                    title={selDr.alertOnCross ? 'Disable breakout cross alert' : 'Alert when price crosses line'}
+                    onClick={() =>
+                      applyDrawingsMutation((prev) =>
+                        prev.map((d) =>
+                          d.id === selDr.id ? { ...d, alertOnCross: !d.alertOnCross } : d
+                        )
+                      )
+                    }
+                    className={`p-1 rounded-md shrink-0 ${
+                      selDr.alertOnCross ? 'bg-amber-500/20 text-amber-400' : 'hover:bg-slate-500/20'
+                    }`}
+                  >
+                    {selDr.alertOnCross ? <Bell className="w-3.5 h-3.5" /> : <BellOff className="w-3.5 h-3.5" />}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  title={selDr.hidden ? 'Show drawing' : 'Hide drawing'}
+                  onClick={() =>
+                    applyDrawingsMutation((prev) =>
+                      prev.map((d) => (d.id === selDr.id ? { ...d, hidden: !d.hidden } : d))
+                    )
+                  }
+                  className="p-1 rounded-md hover:bg-slate-500/20 shrink-0"
+                >
+                  {selDr.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                </button>
+                <button
+                  type="button"
+                  title={selDr.locked ? 'Unlock drawing' : 'Lock drawing'}
+                  onClick={() =>
+                    applyDrawingsMutation((prev) =>
+                      prev.map((d) => (d.id === selDr.id ? { ...d, locked: !d.locked } : d))
+                    )
+                  }
+                  className={`p-1 rounded-md shrink-0 ${
+                    selDr.locked ? 'bg-blue-500/20 text-blue-400' : 'hover:bg-slate-500/20'
+                  }`}
+                >
+                  {selDr.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+                </button>
+                <div className="h-4 w-px bg-slate-500/30 mx-0.5 shrink-0" />
+                {(selDr.tool === 'text' || selDr.tool === 'callout') && (
                   <button
                     type="button"
                     title="Edit text"
@@ -8376,10 +8806,13 @@ export const InteractiveChart: React.FC<InteractiveChartProps> = ({
                       : multiDrawPts.length === 1
                         ? `${chName} 2/3: Tap base end`
                         : `${chName} 3/3: Tap width or Finish`;
-                } else if (activeTool === 'brush') {
-                  promptText = 'Drag on chart to draw freehand';
-                } else if (activeTool === 'hline' || activeTool === 'vline' || activeTool === 'text') {
+                } else if (FREEHAND_TOOLS.has(activeTool)) {
+                  promptText = activeTool === 'highlighter' ? 'Drag to highlight zone' : 'Drag on chart to draw freehand';
+                } else if (SINGLE_POINT_TOOLS.has(activeTool) || activeTool === 'text') {
                   promptText = 'Tap chart to place';
+                } else if (FIXED_MULTIPOINT_COUNTS[activeTool]) {
+                  const need = FIXED_MULTIPOINT_COUNTS[activeTool]!;
+                  promptText = `${activeTool.toUpperCase()} ${multiDrawPts.length + 1}/${need}: Tap chart point`;
                 }
                 return (
                   <div

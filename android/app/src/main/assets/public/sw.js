@@ -91,7 +91,7 @@ define(['./workbox-7b16fee0'], (function (workbox) { 'use strict';
     "revision": "ac7a3ab6233b5cee71d2753a9be07e3c"
   }, {
     "url": "index.html",
-    "revision": "15d50c0e3e38461feae2cf5d8071c921"
+    "revision": "e1bd5f564bcfbbd712bf8400568d64e7"
   }, {
     "url": "favicon.ico",
     "revision": "0030dc1c94e016f40806e3bd71aed223"
@@ -99,49 +99,67 @@ define(['./workbox-7b16fee0'], (function (workbox) { 'use strict';
     "url": "apple-touch-icon.png",
     "revision": "ce9652909a7181ec27b3b54f4450325f"
   }, {
-    "url": "assets/vendor-react-BW0Gx7i-.js",
+    "url": "assets/vendor-react-DI_aJjEN.js",
     "revision": null
   }, {
-    "url": "assets/vendor-icons-BplLfZXY.js",
+    "url": "assets/vendor-icons-CAhJ7lHP.js",
+    "revision": null
+  }, {
+    "url": "assets/vendor-firebase-BKP-HKGV.js",
     "revision": null
   }, {
     "url": "assets/rolldown-runtime-Dl_DZoUm.js",
     "revision": null
   }, {
-    "url": "assets/index-CxwbTTpX.js",
+    "url": "assets/proLabels-BsWKX_vA.js",
     "revision": null
   }, {
-    "url": "assets/index-Ce2OOA2Z.css",
+    "url": "assets/index-DiBfg2q3.js",
     "revision": null
   }, {
-    "url": "assets/feature-chart-WZjX5Epa.js",
+    "url": "assets/index-Ck1ZXkgD.css",
     "revision": null
   }, {
-    "url": "assets/WatchlistScreen-Bn306y-t.js",
+    "url": "assets/feature-i18n-BQJdwyEN.js",
     "revision": null
   }, {
-    "url": "assets/TradeJournalPanel-BuUuoY1m.js",
+    "url": "assets/feature-chart-C_q-1QnV.js",
     "revision": null
   }, {
-    "url": "assets/SplitChartView-BYdkng7X.js",
+    "url": "assets/feature-ai-DaEr_aJK.js",
     "revision": null
   }, {
-    "url": "assets/ProfileSettingsScreen-BY56kQqj.js",
+    "url": "assets/assetNotes-DK3mMNLz.js",
     "revision": null
   }, {
-    "url": "assets/PortfolioScreen-DswAW0ky.js",
+    "url": "assets/WatchlistScreen-DZXV4XAv.js",
     "revision": null
   }, {
-    "url": "assets/MarketReplayModal-CWVjrvcJ.js",
+    "url": "assets/TradeJournalPanel-ByxJEqCT.js",
     "revision": null
   }, {
-    "url": "assets/AuthPage-B1f6m_ax.js",
+    "url": "assets/SplitChartView-DfWPSpvu.js",
     "revision": null
   }, {
-    "url": "assets/AuthModal-DW_Cu7oV.js",
+    "url": "assets/ProfileSettingsScreen-CDid4x92.js",
     "revision": null
   }, {
-    "url": "assets/AssetDetailsPage-C6JE2-aT.js",
+    "url": "assets/ProToolsHubModal-DnMGJv_s.js",
+    "revision": null
+  }, {
+    "url": "assets/PortfolioScreen-mvKd69O9.js",
+    "revision": null
+  }, {
+    "url": "assets/MarketReplayModal-YZNHomKy.js",
+    "revision": null
+  }, {
+    "url": "assets/AuthPage-DsYeuQDG.js",
+    "revision": null
+  }, {
+    "url": "assets/AuthModal-BXabssAY.js",
+    "revision": null
+  }, {
+    "url": "assets/AssetDetailsPage-Cb3GrjXh.js",
     "revision": null
   }, {
     "url": "assets/aistudio/9f0a77620676a186173903654163057ef2f3f079e72f14a457459957f20805c9_ade450b1.png",

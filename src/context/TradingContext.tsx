@@ -42,6 +42,7 @@ import {
   signInWithNativeGoogle,
   signOutNativeGoogle,
 } from '../lib/nativeGoogleAuth.ts';
+import { clearUserLocalData } from '../utils/logoutCleanup.ts';
 import {
   getFallbackAsset,
   getFallbackMarketFeed,
@@ -404,7 +405,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
-        if (user.photoURL && user.photoURL.length <= 500) {
+        if (user.photoURL && user.photoURL.length <= 500 && /^https:\/\//i.test(user.photoURL)) {
           initialDoc.photoURL = user.photoURL;
         }
         await setDoc(userRef, initialDoc);
@@ -1004,7 +1005,11 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const updateUserProfile = useCallback(
     async (displayName: string, photoURL?: string): Promise<AuthActionResult> => {
       const cleanName = displayName.trim().slice(0, 100);
-      const cleanPhoto = photoURL?.trim().slice(0, 500) || '';
+      const rawPhoto = photoURL?.trim().slice(0, 500) || '';
+      if (rawPhoto && !/^https:\/\//i.test(rawPhoto)) {
+        return { ok: false, message: 'Profile photo URL must start with https://.' };
+      }
+      const cleanPhoto = rawPhoto;
       if (!cleanName) {
         return { ok: false, message: t('authErrNameRequired') };
       }
@@ -1133,6 +1138,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
         }
 
         clearCloudPortfolioState();
+        clearUserLocalData();
         return { ok: true, message: t('accountDeletedMsg') };
       } catch (error) {
         return { ok: false, message: resolveAuthErr(error) };
@@ -1144,6 +1150,7 @@ export const TradingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const signOutUser = useCallback(async () => {
     setAuthError(null);
     clearCloudPortfolioState();
+    clearUserLocalData();
     await signOutNativeGoogle(firebaseConfig.oAuthClientId);
     await signOut(auth);
   }, [clearCloudPortfolioState]);

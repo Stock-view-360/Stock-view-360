@@ -38,8 +38,8 @@ android {
         applicationId "com.stockview360.demo"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode (project.findProperty("APP_VERSION_CODE")?.toInteger() ?: 38)
-        versionName (project.findProperty("APP_VERSION_NAME")?.toString() ?: "2.10.0")
+        versionCode (project.findProperty("APP_VERSION_CODE")?.toInteger() ?: 49)
+        versionName (project.findProperty("APP_VERSION_NAME")?.toString() ?: "2.21.0")
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         manifestPlaceholders = [admobAppId: resolveAdmobAppId()]
         aaptOptions {
@@ -63,7 +63,8 @@ android {
     }
     buildTypes {
         release {
-            minifyEnabled false
+            minifyEnabled true
+            shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (hasReleaseKeystore) {
                 signingConfig signingConfigs.release

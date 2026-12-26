@@ -9,6 +9,7 @@ import {
   RefreshCw,
   ShieldAlert,
   Star,
+  StickyNote,
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext.tsx';
 import { useTrading } from '../context/TradingContext.tsx';
@@ -37,6 +38,7 @@ import { MarketAppTopBar } from './MarketAppChrome.tsx';
 import { MARKET_APP_THEMES } from '../markets/themes.ts';
 import { AiSignalAssetCard } from './AiSignalsPanel.tsx';
 import { LiveTickFlash } from './LiveTickValue.tsx';
+import { loadAssetNotes, saveAssetNote } from '../utils/assetNotes.ts';
 
 interface AssetDetailsPageProps {
   initialAsset: MarketAsset;
@@ -71,7 +73,8 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
   initialAsset,
   onBack,
 }) => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const isHindi = language === 'hi';
   const {
     isInWatchlist,
     toggleWatchlist,
@@ -88,8 +91,59 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
   const [quoteError, setQuoteError] = useState<string | null>(null);
   const [tradeSide, setTradeSide] = useState<'BUY' | 'SELL' | null>(null);
   const [tradePrefill, setTradePrefill] = useState<ChartPrefillPayload | undefined>(undefined);
+  const [aiLevels, setAiLevels] = useState<{
+    action: 'BUY' | 'SELL' | 'HOLD';
+    entryNative: number;
+    stopLossNative: number;
+    target1Native: number;
+    target2Native?: number;
+  } | null>(null);
+  const handleAiSignalChange = useCallback(
+    (
+      sig: {
+        action: 'BUY' | 'SELL' | 'HOLD';
+        suggestedEntry: number;
+        suggestedStopLoss: number;
+        suggestedTarget: number;
+        suggestedTarget2?: number;
+      } | null
+    ) => {
+      if (!sig) {
+        setAiLevels((prev) => (prev === null ? prev : null));
+        return;
+      }
+      setAiLevels((prev) => {
+        if (
+          prev &&
+          prev.action === sig.action &&
+          prev.entryNative === sig.suggestedEntry &&
+          prev.stopLossNative === sig.suggestedStopLoss &&
+          prev.target1Native === sig.suggestedTarget &&
+          prev.target2Native === sig.suggestedTarget2
+        ) {
+          return prev;
+        }
+        return {
+          action: sig.action,
+          entryNative: sig.suggestedEntry,
+          stopLossNative: sig.suggestedStopLoss,
+          target1Native: sig.suggestedTarget,
+          target2Native: sig.suggestedTarget2,
+        };
+      });
+    },
+    []
+  );
+  const handleApplyAiTrade = useCallback((side: 'BUY' | 'SELL', prefill: ChartPrefillPayload) => {
+    setTradePrefill(prefill);
+    setTradeSide(side);
+  }, []);
   const [showCloseModal, setShowCloseModal] = useState(false);
   const [showSlTpModal, setShowSlTpModal] = useState(false);
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [savedNote, setSavedNote] = useState('');
+  const [noteSavedFlash, setNoteSavedFlash] = useState(false);
   const [chartCurrency, setChartCurrency] = useState<'INR' | 'USD' | 'FX'>(
     initialAsset.nativeCurrency === 'INR'
       ? 'INR'
@@ -177,6 +231,50 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
     [asset.market]
   );
   const marketTheme = MARKET_APP_THEMES[asset.market];
+
+  // Load saved per-asset trading plan note
+  useEffect(() => {
+    const existing = loadAssetNotes()[safeId]?.note ?? '';
+    setSavedNote(existing);
+    setNoteDraft(existing);
+  }, [safeId]);
+
+  // Desktop keyboard shortcuts: B = BUY, S = SELL (ignored in form fields or while modal is open)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!hasPrice || tradeSide || showCloseModal || showSlTpModal) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = target.tagName;
+        if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable) {
+          return;
+        }
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'b') {
+        e.preventDefault();
+        setTradePrefill(undefined);
+        setTradeSide('BUY');
+      } else if (key === 's') {
+        e.preventDefault();
+        setTradePrefill(undefined);
+        setTradeSide('SELL');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hasPrice, tradeSide, showCloseModal, showSlTpModal]);
+
+  const handleSaveNote = () => {
+    const next = saveAssetNote(safeId, noteDraft);
+    const cleaned = next[safeId]?.note ?? '';
+    setSavedNote(cleaned);
+    setNoteDraft(cleaned);
+    setNoteSavedFlash(true);
+    window.dispatchEvent(new CustomEvent('sv360:asset-notes-updated'));
+    window.setTimeout(() => setNoteSavedFlash(false), 1800);
+  };
 
   // Silent 2.5s live quote refresh for the viewed chart asset when open (even if no position is open yet)
   useEffect(() => {
@@ -558,12 +656,15 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
           setTradePrefill(prefill);
           setTradeSide('SELL');
         }}
+        aiSignalLevels={aiLevels}
       />
 
       {/* Separate AI Smart Signal suggestion card (renders null & fetches nothing when OFF) */}
       <AiSignalAssetCard
         asset={asset}
         surface={marketTheme.visualMode === 'light' ? 'light' : 'dark'}
+        onSignalChange={handleAiSignalChange}
+        onApplyTrade={handleApplyAiTrade}
       />
 
       {/* Groww Overview & SIP + Delta Futures & Depth + Practice Option Chain */}
@@ -575,6 +676,89 @@ export const AssetDetailsPage: React.FC<AssetDetailsPageProps> = ({
           setTradeSide(side);
         }}
       />
+
+      {/* Per-Asset Private Trading Plan Note */}
+      <div className="rounded-2xl border border-slate-200 bg-white overflow-hidden">
+        <button
+          type="button"
+          onClick={() => setNoteOpen((v) => !v)}
+          className="w-full px-4 py-3 flex items-center justify-between gap-2 text-start hover:bg-slate-50 transition-colors"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <StickyNote className="w-4 h-4 text-amber-500 shrink-0" />
+            <span className="text-xs font-extrabold text-slate-900">
+              {isHindi ? 'मेरा ट्रेडिंग प्लान नोट (निजी)' : 'My Trading Plan Note (Private)'}
+            </span>
+            {savedNote && !noteOpen && (
+              <span className="text-[11px] text-slate-500 truncate">· {savedNote}</span>
+            )}
+          </div>
+          <span className="text-[11px] font-bold text-blue-700 shrink-0">
+            {noteOpen
+              ? isHindi
+                ? 'बंद करें'
+                : 'Hide'
+              : savedNote
+                ? isHindi
+                  ? 'एडिट करें'
+                  : 'Edit'
+                : isHindi
+                  ? '+ नोट लिखें'
+                  : '+ Add Note'}
+          </span>
+        </button>
+        {noteOpen && (
+          <div className="px-4 pb-4 pt-1 border-t border-slate-100 space-y-2">
+            <textarea
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              maxLength={500}
+              rows={3}
+              placeholder={
+                isHindi
+                  ? `${asset.symbol} के लिए आपका एंट्री कारण, सपोर्ट/रेजिस्टेंस या प्लान लिखें…`
+                  : `Write your entry plan, key support/resistance, or reminder for ${asset.symbol}…`
+              }
+              className="w-full p-2.5 rounded-xl border border-slate-300 text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <span className="text-slate-400">
+                {noteDraft.length}/500 ·{' '}
+                {isHindi ? 'केवल आपके डिवाइस पर सुरक्षित (डेस्कटॉप शॉर्टकट: B/S)' : 'Saved privately on this device (Desktop shortcuts: B/S)'}
+              </span>
+              <div className="flex items-center gap-2">
+                {savedNote && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      saveAssetNote(safeId, '');
+                      setSavedNote('');
+                      setNoteDraft('');
+                      window.dispatchEvent(new CustomEvent('sv360:asset-notes-updated'));
+                    }}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-600 font-bold hover:bg-slate-100"
+                  >
+                    {isHindi ? 'हटाएँ' : 'Clear'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSaveNote}
+                  className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold"
+                >
+                  {noteSavedFlash
+                    ? isHindi
+                      ? 'सेव हो गया!'
+                      : 'Saved!'
+                    : isHindi
+                      ? 'नोट सेव करें'
+                      : 'Save Note'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Open Position Card */}
       {openPos && (() => {

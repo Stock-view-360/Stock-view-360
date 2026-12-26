@@ -1,7 +1,9 @@
 import React from 'react';
 import { BellRing, Columns2, Play, SlidersHorizontal, Zap } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext.tsx';
 import { useProSuite } from '../context/ProSuiteContext.tsx';
 import type { MarketId } from '../types/market.ts';
+import { getProLabels } from '../utils/proLabels.ts';
 
 interface MarketProToolbarProps {
   marketId: MarketId;
@@ -37,6 +39,8 @@ export const MarketProToolbar: React.FC<MarketProToolbarProps> = ({
     setSuiteDrawerOpen,
     activeAlertCount,
   } = useProSuite();
+  const { language } = useLanguage();
+  const L = getProLabels(language);
 
   if (!enabled) return null;
   if (!replayEnabled && !splitChartEnabled && !alertsEnabled) return null;
@@ -53,10 +57,10 @@ export const MarketProToolbar: React.FC<MarketProToolbarProps> = ({
     >
       <div className="flex items-center gap-2 text-xs font-extrabold min-w-0">
         <Zap className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-        <span className="truncate">Pro Lab</span>
+        <span className="truncate">{L.proLab}</span>
         {isMarketClosed && replayEnabled && (
           <span className="hidden sm:inline text-[10.5px] font-semibold text-amber-700 bg-amber-100 border border-amber-200 px-2 py-0.5 rounded-lg">
-            Closed · Try Replay Practice
+            {L.closedTryReplay}
           </span>
         )}
       </div>
@@ -69,7 +73,7 @@ export const MarketProToolbar: React.FC<MarketProToolbarProps> = ({
             className="min-h-[32px] px-2.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 text-[11px] font-extrabold inline-flex items-center gap-1 transition-colors"
           >
             <Play className="w-3 h-3" />
-            Replay
+            {L.replay}
           </button>
         )}
 
@@ -86,7 +90,7 @@ export const MarketProToolbar: React.FC<MarketProToolbarProps> = ({
             }`}
           >
             <Columns2 className="w-3 h-3" />
-            Split 2x
+            {L.split2x}
           </button>
         )}
 
@@ -109,7 +113,7 @@ export const MarketProToolbar: React.FC<MarketProToolbarProps> = ({
             }`}
           >
             <BellRing className="w-3 h-3 text-blue-600" />
-            Alert
+            {L.alert}
             {activeAlertCount > 0 && (
               <span className="px-1 rounded bg-blue-600 text-white text-[9.5px] font-mono tabular-nums">
                 {activeAlertCount}
@@ -121,7 +125,7 @@ export const MarketProToolbar: React.FC<MarketProToolbarProps> = ({
         <button
           type="button"
           onClick={() => setSuiteDrawerOpen(true)}
-          aria-label="Pro Suite settings"
+          aria-label={L.proSuiteTitle}
           className={`min-h-[32px] px-2 rounded-lg border inline-flex items-center justify-center transition-colors ${
             isDark
               ? 'bg-white/5 border-white/15 text-slate-300 hover:bg-white/15'

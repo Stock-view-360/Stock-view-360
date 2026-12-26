@@ -37,6 +37,7 @@ import { LiveTickFlash } from './LiveTickValue.tsx';
 import { MarketHeatMosaic } from './MarketHeatMosaic.tsx';
 import { GlobalSessionRibbon } from './GlobalSessionRibbon.tsx';
 import { MarketCompareRadar } from './MarketCompareRadar.tsx';
+import { MarketAppDock } from './MarketAppDock.tsx';
 import type { MarketAsset, MarketId, MarketIndex } from '../types/market.ts';
 import { getLiveMarketSession } from '../utils/marketHours.ts';
 import {
@@ -95,7 +96,8 @@ const MARKET_BADGE_CLASSES: Record<MarketId, string> = {
 };
 
 export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSelectAsset }) => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const isHindi = language === 'hi';
   const {
     firebaseUser,
     isTradingUnlocked,
@@ -792,15 +794,20 @@ export const HomeDashboard: React.FC<HomeDashboardProps> = ({ onNavigate, onSele
         <GlobalSessionRibbon nowMs={clockNow} onJumpMarket={(mId) => onNavigate(mId)} />
       </section>
 
+      {/* Phone-Home-Screen style 5-App Launcher Dock */}
+      <MarketAppDock nowMs={clockNow} onOpenMarket={(mId) => onNavigate(mId)} />
+
       {/* ALL 5 INDEPENDENT MARKET LAUNCHER CARDS — VISIBLE TOGETHER ON ONE HOME PAGE */}
       <section className="space-y-3" aria-label="All Five Independent Markets">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h1 className="text-lg sm:text-xl font-extrabold text-slate-900">
-              All 5 Markets
+              {isHindi ? 'सभी 5 मार्केट ऐप' : 'All 5 Markets'}
             </h1>
             <p className="text-xs text-slate-500">
-              Tap any card to open its dedicated trading terminal, charts, watchlist, positions, history, and settings.
+              {isHindi
+                ? 'किसी भी कार्ड पर टैप करें और उसका अपना अलग ऐप, रंग, चार्ट, वॉचलिस्ट, ऑर्डर और सेटिंग्स खोलें।'
+                : 'Tap any card to open its dedicated trading terminal, charts, watchlist, positions, history, and settings.'}
             </p>
           </div>
           <button

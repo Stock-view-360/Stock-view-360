@@ -1,9 +1,29 @@
 import { initializeApp } from 'firebase/app';
+import { initializeAppCheck, ReCaptchaV3Provider } from 'firebase/app-check';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
+
+// Opt-in Firebase App Check: activates automatically once VITE_FIREBASE_APP_CHECK_SITE_KEY is configured
+if (typeof window !== 'undefined') {
+  const siteKey = (
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+      ?.VITE_FIREBASE_APP_CHECK_SITE_KEY || ''
+  ).trim();
+  if (siteKey) {
+    try {
+      initializeAppCheck(app, {
+        provider: new ReCaptchaV3Provider(siteKey),
+        isTokenAutoRefreshEnabled: true,
+      });
+    } catch {
+      // Ignore duplicate initialization during HMR/re-evaluation
+    }
+  }
+}
+
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();

@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ArrowDownRight, ArrowUpRight, Plus, Search, Star, Trash2 } from 'lucide-react';
+import { ArrowDownRight, ArrowUpRight, FolderPlus, Plus, Search, Star, StickyNote, Trash2 } from 'lucide-react';
 import { useTrading } from '../context/TradingContext.tsx';
 import { useLanguage } from '../context/LanguageContext.tsx';
 import type { MarketAsset, MarketId } from '../types/market.ts';
@@ -8,6 +8,14 @@ import {
   formatSignedPercent,
   translateMarketName,
 } from '../utils/formatters.ts';
+import {
+  createWatchlistFolder,
+  loadWatchlistFolders,
+  saveWatchlistFolders,
+  toggleAssetInFolder,
+  type WatchlistFolder,
+} from '../utils/watchlistFolders.ts';
+import { loadAssetNotes, type AssetNotesMap } from '../utils/assetNotes.ts';
 import type { AppScreen } from './HomeDashboard.tsx';
 
 interface WatchlistScreenProps {
@@ -19,15 +27,43 @@ export const WatchlistScreen: React.FC<WatchlistScreenProps> = ({
   onSelectAsset,
 }) => {
   const { watchlist, allAssetsMap, toggleWatchlist, isInWatchlist } = useTrading();
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
+  const isHindi = language === 'hi';
   const [filterMarket, setFilterMarket] = useState<'all' | MarketId>('all');
+  const [folders, setFolders] = useState<WatchlistFolder[]>(() => loadWatchlistFolders());
+  const [activeFolderId, setActiveFolderId] = useState<'all' | string>('all');
+  const [addingFolder, setAddingFolder] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
   const [showAddPanel, setShowAddPanel] = useState(false);
   const [addSearch, setAddSearch] = useState('');
+  const [assetNotes, setAssetNotes] = useState<AssetNotesMap>(() => loadAssetNotes());
+
+  React.useEffect(() => {
+    saveWatchlistFolders(folders);
+  }, [folders]);
+
+  React.useEffect(() => {
+    const syncNotes = () => setAssetNotes(loadAssetNotes());
+    window.addEventListener('sv360:asset-notes-updated', syncNotes);
+    window.addEventListener('sv360:user-signed-out', syncNotes);
+    return () => {
+      window.removeEventListener('sv360:asset-notes-updated', syncNotes);
+      window.removeEventListener('sv360:user-signed-out', syncNotes);
+    };
+  }, []);
+
+  const activeFolder = useMemo(
+    () => (activeFolderId === 'all' ? null : folders.find((f) => f.id === activeFolderId) ?? null),
+    [activeFolderId, folders]
+  );
 
   const filteredWatchlist = useMemo(() => {
-    if (filterMarket === 'all') return watchlist;
-    return watchlist.filter((w) => w.market === filterMarket);
-  }, [watchlist, filterMarket]);
+    return watchlist.filter((w) => {
+      if (filterMarket !== 'all' && w.market !== filterMarket) return false;
+      if (activeFolder && !activeFolder.assetIds.includes(w.assetId)) return false;
+      return true;
+    });
+  }, [watchlist, filterMarket, activeFolder]);
 
   const availableToAdd = useMemo(() => {
     const q = addSearch.trim().toLowerCase();
@@ -105,6 +141,78 @@ export const WatchlistScreen: React.FC<WatchlistScreenProps> = ({
         </div>
       )}
 
+      {/* Custom Watchlist Folders */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setActiveFolderId('all')}
+          className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+            activeFolderId === 'all'
+              ? 'bg-slate-900 border-slate-900 text-white'
+              : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          {isHindi ? 'सभी फ़ोल्डर' : 'All Lists'}
+        </button>
+        {folders.map((folder) => {
+          const active = activeFolderId === folder.id;
+          return (
+            <button
+              key={folder.id}
+              type="button"
+              onClick={() => setActiveFolderId(folder.id)}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors ${
+                active
+                  ? 'bg-indigo-600 border-indigo-600 text-white'
+                  : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {folder.name} ({folder.assetIds.length})
+            </button>
+          );
+        })}
+        {addingFolder ? (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!newFolderName.trim()) {
+                setAddingFolder(false);
+                return;
+              }
+              setFolders((prev) => createWatchlistFolder(prev, newFolderName));
+              setNewFolderName('');
+              setAddingFolder(false);
+            }}
+            className="inline-flex items-center gap-1"
+          >
+            <input
+              type="text"
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder={isHindi ? 'फ़ोल्डर नाम…' : 'Folder name…'}
+              maxLength={24}
+              autoFocus
+              className="h-8 w-32 px-2.5 rounded-lg border border-indigo-300 bg-white text-xs text-slate-900"
+            />
+            <button
+              type="submit"
+              className="h-8 px-2.5 rounded-lg bg-indigo-600 text-white text-xs font-bold"
+            >
+              {isHindi ? 'जोड़ें' : 'Add'}
+            </button>
+          </form>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setAddingFolder(true)}
+            className="px-2.5 py-1.5 rounded-lg border border-dashed border-slate-300 text-xs font-bold text-slate-600 hover:border-indigo-400 hover:text-indigo-700 inline-flex items-center gap-1"
+          >
+            <FolderPlus className="w-3.5 h-3.5" />
+            <span>{isHindi ? 'नई लिस्ट' : 'New List'}</span>
+          </button>
+        )}
+      </div>
+
       {/* Filter Tabs */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
         {(['all', 'india', 'us', 'forex', 'bitcoin', 'crypto'] as const).map((m) => (
@@ -180,6 +288,35 @@ export const WatchlistScreen: React.FC<WatchlistScreenProps> = ({
                     </span>
                   </div>
                   <div className="text-xs text-slate-500 mt-0.5">{item.name}</div>
+                  {assetNotes[item.assetId]?.note && (
+                    <div className="mt-1 inline-flex items-center gap-1 max-w-full text-[11px] text-amber-800 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-md truncate">
+                      <StickyNote className="w-3 h-3 shrink-0 text-amber-600" />
+                      <span className="truncate">{assetNotes[item.assetId].note}</span>
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                    {folders.slice(0, 6).map((f) => {
+                      const inFolder = f.assetIds.includes(item.assetId);
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setFolders((prev) => toggleAssetInFolder(prev, f.id, item.assetId));
+                          }}
+                          className={`px-2 py-0.5 rounded text-[10px] font-bold border transition-colors ${
+                            inFolder
+                              ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                              : 'bg-white border-slate-200 text-slate-400 hover:text-slate-700'
+                          }`}
+                        >
+                          {inFolder ? '✓ ' : '+ '}
+                          {f.name}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </button>
 
                 <div className="flex items-center gap-3">

@@ -9,24 +9,43 @@ export type ChartStyle =
   | 'area'
   | 'baseline';
 
+export type DrawingLineStyle = 'solid' | 'dashed' | 'dotted';
+
 export type DrawingToolType =
   | 'cursor'
   | 'pricemarker'
   | 'trendline'
   | 'zigzag'
   | 'hline'
+  | 'hray'
   | 'vline'
+  | 'crossline'
   | 'ray'
   | 'extline'
+  | 'infoline'
+  | 'trendangle'
   | 'channel'
   | 'trendchannel'
+  | 'regchannel'
+  | 'flatchannel'
+  | 'disjointchannel'
+  | 'pitchfork'
   | 'fib'
   | 'fibext'
+  | 'fibchannel'
+  | 'fibtimezone'
+  | 'gannfan'
+  | 'avwap'
+  | 'xabcd'
+  | 'headshoulders'
+  | 'elliott'
   | 'rect'
   | 'circle'
   | 'brush'
+  | 'highlighter'
   | 'arrow'
   | 'text'
+  | 'callout'
   | 'measure'
   | 'daterange'
   | 'longpos'
@@ -43,6 +62,11 @@ export interface ChartDrawing {
   tool: Exclude<DrawingToolType, 'cursor'>;
   color: string;
   strokeWidth?: number;
+  lineStyle?: DrawingLineStyle;
+  arrowEnd?: boolean;
+  locked?: boolean;
+  hidden?: boolean;
+  alertOnCross?: boolean;
   points: ChartDrawingPoint[];
   text?: string;
 }
@@ -99,4 +123,10 @@ export interface ChartPrefillPayload {
   stopLossNative?: number | null;
   takeProfitNative?: number | null;
   quantity?: number;
+  sourceTag?: 'AI_SIGNAL';
+  aiMeta?: {
+    action: 'BUY' | 'SELL';
+    timeframe: string;
+    confidence: number;
+  };
 }
